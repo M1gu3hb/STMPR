@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { Sparkles } from 'lucide-react'
-import { EFFECTS, EFFECT_CATEGORIES, type EffectDef } from '../effects/catalog'
-import { SCENE_PRESETS } from '../presets/scenePresets'
-import { setDragPayload } from '../state/dragPayload'
-import { addPayload } from '../state/actions'
+import { EFFECTS, EFFECT_CATEGORIES, type EffectDef } from '../effects/catalog.ts'
+import { SCENE_PRESETS } from '../presets/scenePresets.ts'
+import { setDragPayload } from '../state/dragPayload.ts'
+import { addPayload } from '../state/actions.ts'
 import { SectionTitle, Segmented } from '../ui/primitives'
-import { transport } from '../state/transport'
+import { transport } from '../state/transport.ts'
 
 type Tab = 'effects' | 'transitions' | 'presets'
 

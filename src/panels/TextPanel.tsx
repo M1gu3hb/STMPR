@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { Type } from 'lucide-react'
-import { TEXT_PRESETS } from '../text/presets'
-import { setDragPayload } from '../state/dragPayload'
-import { addPayload } from '../state/actions'
+import { TEXT_PRESETS } from '../text/presets.ts'
+import { setDragPayload } from '../state/dragPayload.ts'
+import { addPayload } from '../state/actions.ts'
 import { SectionTitle } from '../ui/primitives'
 
 export function TextPanel() {

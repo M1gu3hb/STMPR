@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { useStore } from './state/store'
-import { transport } from './state/transport'
+import { useStore } from './state/store.ts'
+import { transport } from './state/transport.ts'
 import { TopBar } from './editor/TopBar'
 import { Sidebar } from './editor/Sidebar'
 import { Preview } from './player/Preview'
@@ -12,7 +12,7 @@ import { ExportModal } from './export/ExportModal'
 import { ProjectsModal } from './editor/ProjectsModal'
 import { CaptureStudio } from './capture/CaptureStudio'
 import { ErrorBoundary } from './editor/ErrorBoundary'
-import { buildDemoProject } from './demo/demoProject'
+import { buildDemoProject } from './demo/demoProject.ts'
 import {
   flushSave,
   installResolvers,
@@ -20,13 +20,13 @@ import {
   parseProjectRow,
   restoreProjectRuntime,
   scheduleAutosave,
-} from './persistence/projectRepository'
-import { db } from './persistence/database'
+} from './persistence/projectRepository.ts'
+import { db } from './persistence/database.ts'
 import {
   hasSeenOnboarding,
   lastOpenProjectId,
   rememberOpenProject,
-} from './persistence/settings'
+} from './persistence/settings.ts'
 
 /** Transient status message, top-centre (bottom would cover the timeline). */
 function Toast() {

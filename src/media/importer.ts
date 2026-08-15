@@ -10,12 +10,12 @@
  * asset registry, and thumbnails are generated once here.
  */
 
-import type { FrameItem, MediaAsset } from '../state/types'
-import { assetRegistry, blobStore, computePeaks } from './assetRegistry'
-import { makeThumbnail, thumbnailStore } from './thumbnails'
-import { getAudioContext } from '../audio/engine'
-import { uid } from '../state/store'
-import { persistBlob, persistThumbnail } from '../persistence/projectRepository'
+import type { FrameItem, MediaAsset } from '../state/types.ts'
+import { assetRegistry, blobStore, computePeaks } from './assetRegistry.ts'
+import { makeThumbnail, thumbnailStore } from './thumbnails.ts'
+import { getAudioContext } from '../audio/engine.ts'
+import { uid } from '../state/store.ts'
+import { persistBlob, persistThumbnail } from '../persistence/projectRepository.ts'
 
 export interface ImportProgress {
   done: number

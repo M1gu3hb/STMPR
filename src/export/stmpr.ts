@@ -20,17 +20,17 @@ import {
   type Entry,
   type FileEntry,
 } from '@zip.js/zip.js'
-import type { Project } from '../state/types'
-import { PROJECT_SCHEMA_VERSION } from '../state/types'
-import { blobStore } from '../media/assetRegistry'
-import { thumbnailStore } from '../media/thumbnails'
-import { uid } from '../state/store'
+import type { Project } from '../state/types.ts'
+import { PROJECT_SCHEMA_VERSION } from '../state/types.ts'
+import { blobStore } from '../media/assetRegistry.ts'
+import { thumbnailStore } from '../media/thumbnails.ts'
+import { uid } from '../state/store.ts'
 import {
   migrateProject,
   persistBlob,
   persistThumbnail,
   referencedBlobIds,
-} from '../persistence/projectRepository'
+} from '../persistence/projectRepository.ts'
 
 const FORMAT = 'stmpr'
 const FORMAT_VERSION = 1

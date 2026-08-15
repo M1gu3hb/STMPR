@@ -1,4 +1,4 @@
-import type { EffectParams } from '../state/types'
+import type { EffectParams } from '../state/types.ts'
 
 export type EffectCategory = 'anime' | 'explosions' | 'camera' | 'visual' | 'transition'
 

@@ -14,8 +14,8 @@
  * `segmentSubject` is the seam where a model-backed implementation drops in later.
  */
 
-import type { DrawableFrame } from '../media/assetRegistry'
-import type { ChromaKey } from '../state/types'
+import type { DrawableFrame } from '../media/assetRegistry.ts'
+import type { ChromaKey } from '../state/types.ts'
 
 export interface DetectedBackground {
   color: string

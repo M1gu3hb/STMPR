@@ -1,13 +1,13 @@
 import { useRef, useState } from 'react'
 import { FileVideo, Film, Images, Loader2, Music4, Plus, Trash2 } from 'lucide-react'
-import { useStore, assetTicks } from '../state/store'
-import type { MediaAsset } from '../state/types'
-import { importFiles, type ImportProgress } from '../media/importer'
-import { useThumbnail } from '../media/thumbnails'
-import { setDragPayload } from '../state/dragPayload'
-import { addPayload, appendAssetToTimeline } from '../state/actions'
+import { useStore, assetTicks } from '../state/store.ts'
+import type { MediaAsset } from '../state/types.ts'
+import { importFiles, type ImportProgress } from '../media/importer.ts'
+import { useThumbnail } from '../media/thumbnails.ts'
+import { setDragPayload } from '../state/dragPayload.ts'
+import { addPayload, appendAssetToTimeline } from '../state/actions.ts'
 import { Badge, SectionTitle } from '../ui/primitives'
-import { ticksDuration } from '../core/time'
+import { ticksDuration } from '../core/time.ts'
 
 const FPS_OPTIONS = [6, 8, 12, 15, 24]
 const MANY_FRAMES_WARNING = 300

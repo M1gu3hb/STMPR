@@ -1,6 +1,6 @@
 import { Camera, Image, Music, Sparkles, Type, Wand2 } from 'lucide-react'
-import { useStore } from '../state/store'
-import type { SidebarSection } from '../state/types'
+import { useStore } from '../state/store.ts'
+import type { SidebarSection } from '../state/types.ts'
 import { MediaPanel } from '../panels/MediaPanel'
 import { CapturePanel } from '../panels/CapturePanel'
 import { EffectsPanel } from '../panels/EffectsPanel'

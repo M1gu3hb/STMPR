@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 
 /** Shared visual primitives, so every panel looks like part of the same product. */
 
-export { formatTimecode } from '../core/time'
+export { formatTimecode } from '../core/time.ts'
 
 export function SectionTitle({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (

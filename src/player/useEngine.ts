@@ -8,11 +8,11 @@
  */
 
 import { useEffect, useRef } from 'react'
-import { useStore, projectDuration } from '../state/store'
-import { transport } from '../state/transport'
-import { pauseAllVideos, prefetchAround, renderFrame } from './compositor'
-import { onFrameDecoded } from '../media/assetRegistry'
-import { resumeAudio, scheduleProject, stopAllAudio } from '../audio/engine'
+import { useStore, projectDuration } from '../state/store.ts'
+import { transport } from '../state/transport.ts'
+import { pauseAllVideos, prefetchAround, renderFrame } from './compositor.ts'
+import { onFrameDecoded } from '../media/assetRegistry.ts'
+import { resumeAudio, scheduleProject, stopAllAudio } from '../audio/engine.ts'
 
 export function usePlaybackEngine(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
   const dirtyRef = useRef(true)
@@ -120,6 +120,8 @@ export function seekTo(time: number) {
 
 export function stepFrames(frames: number) {
   const { project } = useStore.getState()
-  const step = frames / project.fps
-  seekTo(transport.getTime() + step)
+  // Quantise to the frame grid: repeated stepping must land exactly on frame
+  // boundaries instead of accumulating floating-point drift (24 × 1/12 ≠ 2.0).
+  const index = Math.round(transport.getTime() * project.fps)
+  seekTo((index + frames) / project.fps)
 }

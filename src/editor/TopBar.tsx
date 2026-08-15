@@ -10,9 +10,9 @@ import {
   Save,
   Undo2,
 } from 'lucide-react'
-import { useStore } from '../state/store'
-import { flushSave, useSaveStatus } from '../persistence/projectRepository'
-import { storageUsage, type StorageUsage } from '../persistence/database'
+import { useStore } from '../state/store.ts'
+import { flushSave, useSaveStatus } from '../persistence/projectRepository.ts'
+import { storageUsage, type StorageUsage } from '../persistence/database.ts'
 
 function Action({
   icon,

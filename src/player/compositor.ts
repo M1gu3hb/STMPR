@@ -15,14 +15,14 @@
  * a timestamp needs, so export composes complete frames and playback can prefetch.
  */
 
-import type { Clip, Project } from '../state/types'
+import type { Clip, Project } from '../state/types.ts'
 import {
   assetRegistry,
   ensureDecoded,
   getDecoded,
   type DrawableFrame,
-} from '../media/assetRegistry'
-import { getEffect } from '../effects/catalog'
+} from '../media/assetRegistry.ts'
+import { getEffect } from '../effects/catalog.ts'
 import {
   CAMERA_RENDERERS,
   OVERLAY_RENDERERS,
@@ -31,11 +31,11 @@ import {
   hashString,
   type CameraState,
   type EffectFrame,
-} from '../effects/renderers'
-import { applyChromaKey } from '../ai-tools/chromaKey'
-import { drawText } from '../text/presets'
-import { VIDEO_TRACK_ORDER, clipSourceTick, findAsset } from '../state/store'
-import { frameIndexAtTick } from '../core/time'
+} from '../effects/renderers.ts'
+import { applyChromaKey } from '../ai-tools/chromaKey.ts'
+import { drawText } from '../text/presets.ts'
+import { VIDEO_TRACK_ORDER, clipSourceTick, findAsset } from '../state/store.ts'
+import { frameIndexAtTick } from '../core/time.ts'
 
 export interface RenderOptions {
   /** Playing back (video elements run freely) vs scrubbing (video elements seek). */

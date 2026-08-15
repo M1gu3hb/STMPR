@@ -1,12 +1,12 @@
 import { MousePointer2, Trash2 } from 'lucide-react'
-import { useStore, assetTicks, findAsset } from '../state/store'
-import { getEffect } from '../effects/catalog'
-import { TEXT_FONTS } from '../text/presets'
-import { DEFAULT_TRANSFORM } from '../state/factories'
-import { resizeClipRight } from '../state/clipOps'
-import { ticksDuration } from '../core/time'
+import { useStore, assetTicks, findAsset } from '../state/store.ts'
+import { getEffect } from '../effects/catalog.ts'
+import { TEXT_FONTS } from '../text/presets.ts'
+import { DEFAULT_TRANSFORM } from '../state/factories.ts'
+import { resizeClipRight } from '../state/clipOps.ts'
+import { ticksDuration } from '../core/time.ts'
 import { ColorField, EmptyHint, SectionTitle, Segmented, Slider } from '../ui/primitives'
-import type { Clip } from '../state/types'
+import type { Clip } from '../state/types.ts'
 
 function Group({ title, children }: { title: string; children: React.ReactNode }) {
   return (

@@ -1,5 +1,5 @@
 import { Camera, Grid3x3, Layers, Timer } from 'lucide-react'
-import { useStore } from '../state/store'
+import { useStore } from '../state/store.ts'
 import { SectionTitle } from '../ui/primitives'
 
 const FEATURES = [

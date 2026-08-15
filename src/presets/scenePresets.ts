@@ -6,8 +6,8 @@
  * only ever used CapCut produce a shot that looks deliberately designed.
  */
 
-import type { Clip } from '../state/types'
-import { makeAudioClip, makeEffectClip } from '../state/factories'
+import type { Clip } from '../state/types.ts'
+import { makeAudioClip, makeEffectClip } from '../state/factories.ts'
 
 export interface ScenePreset {
   id: string

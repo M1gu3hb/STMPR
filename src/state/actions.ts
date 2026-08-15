@@ -5,9 +5,9 @@
  * sound added by clicking behaves exactly like one added by dragging.
  */
 
-import type { Clip, MediaAsset } from './types'
-import type { DragPayload } from './dragPayload'
-import { useStore, projectDuration, assetTicks } from './store'
+import type { Clip, MediaAsset } from './types.ts'
+import type { DragPayload } from './dragPayload.ts'
+import { useStore, projectDuration, assetTicks } from './store.ts'
 import {
   makeAudioClip,
   makeEffectClip,
@@ -15,11 +15,11 @@ import {
   makeSequenceClip,
   makeTextClip,
   makeVideoClip,
-} from './factories'
-import { SCENE_PRESETS } from '../presets/scenePresets'
-import { soundDuration } from '../audio/engine'
-import { transport } from './transport'
-import { findFreeStart } from '../core/time'
+} from './factories.ts'
+import { SCENE_PRESETS } from '../presets/scenePresets.ts'
+import { soundDuration } from '../audio/engine.ts'
+import { transport } from './transport.ts'
+import { findFreeStart } from '../core/time.ts'
 
 /** Where each kind of thing lands when the user has not aimed at a specific track. */
 const DEFAULT_TRACKS = {

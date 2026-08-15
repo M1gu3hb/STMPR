@@ -1,13 +1,13 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { Eye, EyeOff, Scissors, Trash2, Volume2, VolumeX, ZoomIn, ZoomOut } from 'lucide-react'
-import { useStore, projectDuration } from '../state/store'
-import { transport, useTime } from '../state/transport'
-import { readDragPayload } from '../state/dragPayload'
-import { addPayload } from '../state/actions'
+import { useStore, projectDuration } from '../state/store.ts'
+import { transport, useTime } from '../state/transport.ts'
+import { readDragPayload } from '../state/dragPayload.ts'
+import { addPayload } from '../state/actions.ts'
 import { TimelineClip } from './TimelineClip'
-import { seekTo } from '../player/useEngine'
-import { snapTime, tickStep } from '../core/time'
-import { resizeClipRight, trimClipLeft } from '../state/clipOps'
+import { seekTo } from '../player/useEngine.ts'
+import { snapTime, tickStep } from '../core/time.ts'
+import { resizeClipRight, trimClipLeft } from '../state/clipOps.ts'
 
 const HEADER_WIDTH = 168
 const RULER_HEIGHT = 28

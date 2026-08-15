@@ -10,23 +10,23 @@
  * for the E2E tests.
  */
 
-import type { FrameItem, MediaAsset, Project } from '../state/types'
-import { assetRegistry, blobStore } from '../media/assetRegistry'
-import { makeThumbnail, thumbnailStore } from '../media/thumbnails'
-import { emptyProject, uid } from '../state/store'
+import type { FrameItem, MediaAsset, Project } from '../state/types.ts'
+import { assetRegistry, blobStore } from '../media/assetRegistry.ts'
+import { makeThumbnail, thumbnailStore } from '../media/thumbnails.ts'
+import { emptyProject, uid } from '../state/store.ts'
 import {
   makeAudioClip,
   makeEffectClip,
   makeSequenceClip,
   makeTextClip,
-} from '../state/factories'
+} from '../state/factories.ts'
 import {
   GREEN_FRAME_COUNT,
   SHOT_IMPACT,
   SHOT_WIDE,
   renderDioramaFrame,
   renderGreenScreenFrame,
-} from './diorama'
+} from './diorama.ts'
 
 export const DEMO_WIDE_ID = 'demo-wide'
 export const DEMO_IMPACT_ID = 'demo-impact'

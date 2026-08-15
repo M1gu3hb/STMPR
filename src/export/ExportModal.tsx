@@ -1,19 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CheckCircle2, Download, FileImage, FileMusic, Loader2, X, Zap } from 'lucide-react'
-import { useStore, projectDuration, hasRenderableContent } from '../state/store'
-import { transport } from '../state/transport'
+import { useStore, projectDuration, hasRenderableContent } from '../state/store.ts'
+import { transport } from '../state/transport.ts'
 import {
   detectFormat,
   downloadBlob,
   exportVideo,
   safeFilename,
   type ExportHandle,
-} from './exporter'
+} from './exporter.ts'
 // The heavy backends (mediabunny, zip.js) load on demand so the editor's first
 // paint never pays for them.
-import type { WebCodecsProgress } from './webcodecsExporter'
-import type { PngSequenceHandle } from './pngExport'
-import { audioBufferToWav, renderAudioMix } from './audioMixdown'
+import type { WebCodecsProgress } from './webcodecsExporter.ts'
+import type { PngSequenceHandle } from './pngExport.ts'
+import { audioBufferToWav, renderAudioMix } from './audioMixdown.ts'
 import { Segmented } from '../ui/primitives'
 
 type Phase = 'idle' | 'running' | 'done' | 'error'
@@ -59,7 +59,7 @@ export function ExportModal({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     let alive = true
-    void import('./webcodecsExporter')
+    void import('./webcodecsExporter.ts')
       .then((m) => m.webCodecsAvailable())
       .then((plan) => {
         if (alive) setFastBackend(plan !== null)
@@ -96,7 +96,7 @@ export function ExportModal({ onClose }: { onClose: () => void }) {
 
     try {
       if (fastBackend) {
-        const { exportWithWebCodecs } = await import('./webcodecsExporter')
+        const { exportWithWebCodecs } = await import('./webcodecsExporter.ts')
         const handle = exportWithWebCodecs(
           project,
           { width: preset.width, height: preset.height, fps, bitrate, includeAudio: true },
@@ -145,7 +145,7 @@ export function ExportModal({ onClose }: { onClose: () => void }) {
 
   const startFramePng = async () => {
     try {
-      const { exportFramePng } = await import('./pngExport')
+      const { exportFramePng } = await import('./pngExport.ts')
       const blob = await exportFramePng(project, transport.getTime())
       if (!blob) throw new Error('No se pudo renderizar el frame.')
       downloadBlob(blob, `${safeFilename(project.name)}-frame.png`)
@@ -160,7 +160,7 @@ export function ExportModal({ onClose }: { onClose: () => void }) {
     setPhaseLabel('secuencia PNG')
     setError(null)
     try {
-      const { exportPngSequence } = await import('./pngExport')
+      const { exportPngSequence } = await import('./pngExport.ts')
       const handle: PngSequenceHandle = exportPngSequence(project, project.fps, (done, total) =>
         setProgress(done / total),
       )

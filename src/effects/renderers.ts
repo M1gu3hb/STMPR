@@ -11,7 +11,7 @@
  * Preview and export therefore match exactly.
  */
 
-import type { EffectParams } from '../state/types'
+import type { EffectParams } from '../state/types.ts'
 
 export interface EffectFrame {
   params: EffectParams

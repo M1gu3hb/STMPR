@@ -22,13 +22,13 @@ import {
   X,
   Zap,
 } from 'lucide-react'
-import { useStore, uid, findAsset } from '../state/store'
-import type { FrameItem, MediaAsset } from '../state/types'
-import { blobStore } from '../media/assetRegistry'
-import { makeThumbnail, thumbnailStore } from '../media/thumbnails'
-import { persistBlob, persistThumbnail } from '../persistence/projectRepository'
-import { getAudioContext, resumeAudio } from '../audio/engine'
-import { getDecoded, ensureDecoded } from '../media/assetRegistry'
+import { useStore, uid, findAsset } from '../state/store.ts'
+import type { FrameItem, MediaAsset } from '../state/types.ts'
+import { blobStore } from '../media/assetRegistry.ts'
+import { makeThumbnail, thumbnailStore } from '../media/thumbnails.ts'
+import { persistBlob, persistThumbnail } from '../persistence/projectRepository.ts'
+import { getAudioContext, resumeAudio } from '../audio/engine.ts'
+import { getDecoded, ensureDecoded } from '../media/assetRegistry.ts'
 
 const RESOLUTIONS = [
   { label: '1280×720', width: 1280, height: 720 },

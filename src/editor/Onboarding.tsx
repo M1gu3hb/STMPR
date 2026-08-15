@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { X } from 'lucide-react'
-import { markOnboardingSeen } from '../persistence/settings'
+import { markOnboardingSeen } from '../persistence/settings.ts'
 
 const STEPS = [
   { n: 1, title: 'Importa tus fotografías.', body: 'Selecciona todas las fotos de tu escena de una vez.' },

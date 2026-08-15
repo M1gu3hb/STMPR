@@ -1,8 +1,8 @@
 import { Play, Plus } from 'lucide-react'
-import { SOUND_CATEGORIES, SOUND_LIBRARY } from '../audio/library'
-import { previewSound } from '../audio/engine'
-import { setDragPayload } from '../state/dragPayload'
-import { addPayload } from '../state/actions'
+import { SOUND_CATEGORIES, SOUND_LIBRARY } from '../audio/library.ts'
+import { previewSound } from '../audio/engine.ts'
+import { setDragPayload } from '../state/dragPayload.ts'
+import { addPayload } from '../state/actions.ts'
 import { SectionTitle } from '../ui/primitives'
 
 export function SoundsPanel() {

@@ -8,11 +8,11 @@ import {
   Play,
   SkipBack,
 } from 'lucide-react'
-import { useStore, projectDuration } from '../state/store'
-import { transport, useIsPlaying, useTime } from '../state/transport'
+import { useStore, projectDuration } from '../state/store.ts'
+import { transport, useIsPlaying, useTime } from '../state/transport.ts'
 import { formatTimecode } from '../ui/primitives'
-import { handleCanvasPick, useEyedropperActive } from './eyedropper'
-import { seekTo, stepFrames, togglePlayback, usePlaybackEngine } from './useEngine'
+import { handleCanvasPick, useEyedropperActive } from './eyedropper.ts'
+import { seekTo, stepFrames, togglePlayback, usePlaybackEngine } from './useEngine.ts'
 
 function TimeReadout() {
   const time = useTime()

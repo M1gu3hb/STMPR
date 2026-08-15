@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react'
 import { Music, Sparkles, Type, Video } from 'lucide-react'
-import type { Clip, MediaAsset } from '../state/types'
-import { peaksForClip } from '../audio/engine'
-import { getEffect } from '../effects/catalog'
-import { useThumbnail } from '../media/thumbnails'
+import type { Clip, MediaAsset } from '../state/types.ts'
+import { peaksForClip } from '../audio/engine.ts'
+import { getEffect } from '../effects/catalog.ts'
+import { useThumbnail } from '../media/thumbnails.ts'
 
 const KIND_STYLES: Record<string, string> = {
   sequence: 'from-indigo-500/85 to-indigo-700/85 border-indigo-400/50',

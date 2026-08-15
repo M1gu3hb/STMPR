@@ -7,12 +7,12 @@
  */
 
 import { useSyncExternalStore } from 'react'
-import type { MediaAsset, Project } from '../state/types'
-import { PROJECT_SCHEMA_VERSION } from '../state/types'
-import { db, type ProjectRow } from './database'
-import { assetRegistry, blobStore, computePeaks } from '../media/assetRegistry'
-import { thumbnailStore } from '../media/thumbnails'
-import { registerDemoAssets } from '../demo/demoProject'
+import type { MediaAsset, Project } from '../state/types.ts'
+import { PROJECT_SCHEMA_VERSION } from '../state/types.ts'
+import { db, type ProjectRow } from './database.ts'
+import { assetRegistry, blobStore, computePeaks } from '../media/assetRegistry.ts'
+import { thumbnailStore } from '../media/thumbnails.ts'
+import { registerDemoAssets } from '../demo/demoProject.ts'
 
 // ------------------------------------------------------------------ resolvers
 
@@ -204,7 +204,7 @@ export async function restoreProjectRuntime(project: Project): Promise<RestoreRe
         continue
       }
       try {
-        const { getAudioContext } = await import('../audio/engine')
+        const { getAudioContext } = await import('../audio/engine.ts')
         const buffer = await getAudioContext().decodeAudioData(await blob.arrayBuffer())
         assetRegistry.setAudio(asset.id, buffer, computePeaks(buffer))
       } catch {

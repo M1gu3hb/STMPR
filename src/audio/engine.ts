@@ -7,9 +7,9 @@
  * capture node, which is how exported video keeps its audio.
  */
 
-import type { Clip, Project } from '../state/types'
-import { assetRegistry, computePeaks } from '../media/assetRegistry'
-import { SOUNDS_BY_ID } from './library'
+import type { Clip, Project } from '../state/types.ts'
+import { assetRegistry, computePeaks } from '../media/assetRegistry.ts'
+import { SOUNDS_BY_ID } from './library.ts'
 
 let ctx: AudioContext | null = null
 let master: GainNode | null = null

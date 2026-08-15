@@ -4,13 +4,13 @@
  * defaults stay consistent and adding a field to a clip means editing one file.
  */
 
-import type { Clip, Transform } from './types'
-import { uid } from './store'
-import { getEffect } from '../effects/catalog'
-import { SOUNDS_BY_ID } from '../audio/library'
-import { TEXT_PRESETS_BY_ID } from '../text/presets'
-import { DEFAULT_CHROMA } from '../ai-tools/chromaKey'
-import { ticksDuration } from '../core/time'
+import type { Clip, Transform } from './types.ts'
+import { uid } from './store.ts'
+import { getEffect } from '../effects/catalog.ts'
+import { SOUNDS_BY_ID } from '../audio/library.ts'
+import { TEXT_PRESETS_BY_ID } from '../text/presets.ts'
+import { DEFAULT_CHROMA } from '../ai-tools/chromaKey.ts'
+import { ticksDuration } from '../core/time.ts'
 
 export const DEFAULT_TRANSFORM: Transform = {
   x: 0,

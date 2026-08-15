@@ -1,13 +1,13 @@
 import { create } from 'zustand'
-import type { Clip, FrameItem, MediaAsset, Project, SidebarSection, Track } from './types'
-import { PROJECT_SCHEMA_VERSION } from './types'
-import { assetRegistry } from '../media/assetRegistry'
+import type { Clip, FrameItem, MediaAsset, Project, SidebarSection, Track } from './types.ts'
+import { PROJECT_SCHEMA_VERSION } from './types.ts'
+import { assetRegistry } from '../media/assetRegistry.ts'
 import {
   frameIndexAt,
   splitSourceOffsets,
   ticksDuration,
   totalTicks,
-} from '../core/time'
+} from '../core/time.ts'
 
 const HISTORY_LIMIT = 60
 
@@ -165,17 +165,40 @@ export const useStore = create<StoreState>((set, get) => ({
   setSection: (section) => set({ section }),
 
   setProjectFps: (fps) => {
+    const oldFps = get().project.fps
+    if (fps === oldFps) return
     get().pushHistory()
+    // Master tick N moves from N/oldFps to N/newFps — every timeline position
+    // scales by this factor, which keeps effects and sound on their visual beats
+    // and makes the timeline agree with the panel's estimate.
+    const factor = oldFps / fps
     set((s) => ({
       project: touch({
         ...s.project,
         fps,
-        // Retiming stop-motion sequences is the whole point of the FPS control:
-        // the same ticks now occupy a different span of time.
         clips: s.project.clips.map((c) => {
-          if (c.kind !== 'sequence' || !c.assetId) return c
-          const ticks = assetTicks(findAsset(s.project, c.assetId))
-          return retimeSequence(c, fps, ticks)
+          const start = c.start * factor
+          if (c.kind === 'sequence' && c.assetId) {
+            const ticks = assetTicks(findAsset(s.project, c.assetId))
+            return { ...retimeSequence(c, fps, ticks), start }
+          }
+          if (c.kind === 'effect') {
+            return {
+              ...c,
+              start,
+              duration: c.duration * factor,
+              phaseOffsetSec: (c.phaseOffsetSec ?? 0) * factor,
+              sourceDurationSec:
+                c.sourceDurationSec !== undefined ? c.sourceDurationSec * factor : undefined,
+            }
+          }
+          if (c.kind === 'audio' || c.kind === 'text' || c.kind === 'image') {
+            // Looped beds and titles stretch with the film; one-shot SFX simply
+            // reserve the same beat with a longer/shorter slot.
+            return { ...c, start, duration: c.duration * factor }
+          }
+          // Real-time video footage keeps its natural duration.
+          return { ...c, start }
         }),
       }),
     }))

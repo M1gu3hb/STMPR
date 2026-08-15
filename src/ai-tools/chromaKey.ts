@@ -10,8 +10,8 @@
  * 1280x720 image dozens of times a second.
  */
 
-import type { ChromaKey } from '../state/types'
-import type { DrawableFrame } from '../media/assetRegistry'
+import type { ChromaKey } from '../state/types.ts'
+import type { DrawableFrame } from '../media/assetRegistry.ts'
 
 const CACHE_LIMIT = 48
 

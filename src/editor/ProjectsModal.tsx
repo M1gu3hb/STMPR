@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { useStore } from '../state/store'
+import { useStore } from '../state/store.ts'
 import {
   deleteProjectFromDb,
   flushSave,
@@ -19,13 +19,13 @@ import {
   restoreProjectRuntime,
   saveProjectToDb,
   type ProjectSummary,
-} from '../persistence/projectRepository'
-import { db, requestPersistentStorage } from '../persistence/database'
-import { rememberOpenProject } from '../persistence/settings'
+} from '../persistence/projectRepository.ts'
+import { db, requestPersistentStorage } from '../persistence/database.ts'
+import { rememberOpenProject } from '../persistence/settings.ts'
 // zip.js loads on demand — .stmpr is not part of the editor's critical path.
-import type { StmprProgress } from '../export/stmpr'
-import { downloadBlob, safeFilename } from '../export/exporter'
-import { uid } from '../state/store'
+import type { StmprProgress } from '../export/stmpr.ts'
+import { downloadBlob, safeFilename } from '../export/exporter.ts'
+import { uid } from '../state/store.ts'
 
 export function ProjectsModal({ onClose }: { onClose: () => void }) {
   const project = useStore((s) => s.project)
@@ -119,7 +119,7 @@ export function ProjectsModal({ onClose }: { onClose: () => void }) {
   const exportCurrent = async () => {
     setBusy('export')
     try {
-      const { exportStmpr } = await import('../export/stmpr')
+      const { exportStmpr } = await import('../export/stmpr.ts')
       const handle = exportStmpr(useStore.getState().project, setStmprProgress)
       const blob = await handle.promise
       downloadBlob(blob, `${safeFilename(project.name)}.stmpr`)
@@ -136,7 +136,7 @@ export function ProjectsModal({ onClose }: { onClose: () => void }) {
     if (!file) return
     setBusy('import')
     try {
-      const { importStmpr } = await import('../export/stmpr')
+      const { importStmpr } = await import('../export/stmpr.ts')
       const handle = importStmpr(file, setStmprProgress)
       const imported = await handle.promise
       await flushSave(useStore.getState().project)

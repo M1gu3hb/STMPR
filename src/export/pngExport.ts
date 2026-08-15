@@ -4,9 +4,9 @@
  */
 
 import { BlobReader, BlobWriter, ZipWriter } from '@zip.js/zip.js'
-import type { Project } from '../state/types'
-import { prepareFrame, renderFrame } from '../player/compositor'
-import { projectDuration } from '../state/store'
+import type { Project } from '../state/types.ts'
+import { prepareFrame, renderFrame } from '../player/compositor.ts'
+import { projectDuration } from '../state/store.ts'
 
 function renderToBlob(project: Project, time: number): Promise<Blob | null> {
   const canvas = document.createElement('canvas')

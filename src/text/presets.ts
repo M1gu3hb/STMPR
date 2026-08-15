@@ -1,4 +1,4 @@
-import type { TextProps } from '../state/types'
+import type { TextProps } from '../state/types.ts'
 
 export interface TextPreset {
   id: string

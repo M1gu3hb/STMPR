@@ -7,9 +7,9 @@
  * looping), so what you heard in preview is what lands in the file.
  */
 
-import type { Project } from '../state/types'
-import { assetRegistry } from '../media/assetRegistry'
-import { ensureLibrarySound } from '../audio/engine'
+import type { Project } from '../state/types.ts'
+import { assetRegistry } from '../media/assetRegistry.ts'
+import { ensureLibrarySound } from '../audio/engine.ts'
 
 export async function renderAudioMix(
   project: Project,

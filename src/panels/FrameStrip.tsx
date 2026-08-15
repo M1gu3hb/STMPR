@@ -34,14 +34,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { useStore, findAsset } from '../state/store'
-import type { FrameItem, MediaAsset } from '../state/types'
-import { useThumbnail, thumbnailStore, makeThumbnail } from '../media/thumbnails'
-import { blobStore } from '../media/assetRegistry'
-import { persistBlob, persistThumbnail } from '../persistence/projectRepository'
-import { uid } from '../state/store'
-import { ticksDuration, totalTicks } from '../core/time'
-import { materializeDemoAsset } from '../demo/demoProject'
+import { useStore, findAsset } from '../state/store.ts'
+import type { FrameItem, MediaAsset } from '../state/types.ts'
+import { useThumbnail, thumbnailStore, makeThumbnail } from '../media/thumbnails.ts'
+import { blobStore } from '../media/assetRegistry.ts'
+import { persistBlob, persistThumbnail } from '../persistence/projectRepository.ts'
+import { uid } from '../state/store.ts'
+import { ticksDuration, totalTicks } from '../core/time.ts'
+import { materializeDemoAsset } from '../demo/demoProject.ts'
 
 const HOLD_OPTIONS = [1, 2, 3, 4, 6, 8, 12]
 

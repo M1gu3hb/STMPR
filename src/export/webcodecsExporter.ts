@@ -25,10 +25,10 @@ import {
   type AudioCodec,
   type VideoCodec,
 } from 'mediabunny'
-import type { Project } from '../state/types'
-import { prepareFrame, renderFrame } from '../player/compositor'
-import { renderAudioMix } from './audioMixdown'
-import { projectDuration } from '../state/store'
+import type { Project } from '../state/types.ts'
+import { prepareFrame, renderFrame } from '../player/compositor.ts'
+import { renderAudioMix } from './audioMixdown.ts'
+import { projectDuration } from '../state/store.ts'
 
 export type ExportPhase = 'preparando' | 'renderizando' | 'mezclando' | 'codificando' | 'finalizando'
 

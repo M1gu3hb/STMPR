@@ -12,10 +12,10 @@
  * otherwise. Both open in any modern player and re-encode cleanly in any NLE.
  */
 
-import type { Project } from '../state/types'
-import { renderFrame } from '../player/compositor'
-import { getExportStream, resumeAudio, scheduleProject, stopAllAudio } from '../audio/engine'
-import { projectDuration } from '../state/store'
+import type { Project } from '../state/types.ts'
+import { renderFrame } from '../player/compositor.ts'
+import { getExportStream, resumeAudio, scheduleProject, stopAllAudio } from '../audio/engine.ts'
+import { projectDuration } from '../state/store.ts'
 
 export type ExportQuality = 'normal' | 'high'
 
