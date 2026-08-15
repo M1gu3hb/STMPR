@@ -1,0 +1,117 @@
+/**
+ * Playback engine: drives the render loop and keeps audio in step with the playhead.
+ *
+ * Rendering only happens when something actually changed — while paused and untouched,
+ * the loop costs nothing. Playback time comes from the wall clock rather than
+ * accumulating frame deltas, so a dropped frame never makes the film drift out of sync
+ * with its audio.
+ */
+
+import { useEffect, useRef } from 'react'
+import { useStore, projectDuration } from '../state/store'
+import { transport } from '../state/transport'
+import { pauseAllVideos, renderFrame } from './compositor'
+import { resumeAudio, scheduleProject, stopAllAudio } from '../audio/engine'
+
+export function usePlaybackEngine(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
+  const dirtyRef = useRef(true)
+  const playStartRef = useRef({ wall: 0, time: 0 })
+
+  useEffect(() => {
+    // Any store change (a clip moved, a parameter tweaked) invalidates the frame.
+    const unsubStore = useStore.subscribe(() => {
+      dirtyRef.current = true
+    })
+    const unsubTransport = transport.subscribe(() => {
+      dirtyRef.current = true
+    })
+    return () => {
+      unsubStore()
+      unsubTransport()
+    }
+  }, [])
+
+  useEffect(() => {
+    let raf = 0
+    let lastPlaying = false
+
+    const loop = () => {
+      raf = requestAnimationFrame(loop)
+
+      const state = useStore.getState()
+      const { project } = state
+      const playing = transport.isPlaying()
+      const duration = projectDuration(project)
+
+      if (playing && !lastPlaying) {
+        // Starting: anchor the wall clock and schedule everything from here.
+        playStartRef.current = { wall: performance.now(), time: transport.getTime() }
+        void resumeAudio()
+        stopAllAudio()
+        scheduleProject(project, transport.getTime())
+      }
+      if (!playing && lastPlaying) {
+        stopAllAudio()
+        pauseAllVideos(project)
+      }
+      lastPlaying = playing
+
+      if (playing) {
+        const elapsed = (performance.now() - playStartRef.current.wall) / 1000
+        const next = playStartRef.current.time + elapsed
+        if (next >= duration) {
+          transport.setTime(duration)
+          transport.setPlaying(false)
+        } else {
+          transport.setTime(next)
+        }
+      }
+
+      if (!dirtyRef.current && !playing) return
+      dirtyRef.current = false
+
+      const canvas = canvasRef.current
+      if (!canvas) return
+      if (canvas.width !== project.width || canvas.height !== project.height) {
+        canvas.width = project.width
+        canvas.height = project.height
+      }
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+
+      renderFrame(ctx, project, transport.getTime(), { playing })
+    }
+
+    raf = requestAnimationFrame(loop)
+    return () => {
+      cancelAnimationFrame(raf)
+      stopAllAudio()
+    }
+  }, [canvasRef])
+}
+
+/** Play/pause helpers shared by the transport bar and keyboard shortcuts. */
+export function togglePlayback() {
+  const playing = transport.isPlaying()
+  if (playing) {
+    transport.setPlaying(false)
+    return
+  }
+  const duration = projectDuration(useStore.getState().project)
+  // Restarting from the end is what everyone expects when they hit play again.
+  if (transport.getTime() >= duration - 0.02) transport.setTime(0)
+  void resumeAudio()
+  transport.setPlaying(true)
+}
+
+export function seekTo(time: number) {
+  const duration = projectDuration(useStore.getState().project)
+  transport.setPlaying(false)
+  transport.setTime(Math.max(0, Math.min(duration, time)))
+}
+
+export function stepFrames(frames: number) {
+  const { project } = useStore.getState()
+  const step = frames / project.fps
+  seekTo(transport.getTime() + step)
+}

@@ -1,0 +1,149 @@
+/**
+ * Clip constructors. Every place that creates a clip — the media bin, the effects
+ * library, the sound cards, scene presets, the demo project — goes through here, so
+ * defaults stay consistent and adding a field to a clip means editing one file.
+ */
+
+import type { Clip, Transform } from './types'
+import { uid } from './store'
+import { getEffect } from '../effects/catalog'
+import { SOUNDS_BY_ID } from '../audio/library'
+import { TEXT_PRESETS_BY_ID } from '../text/presets'
+import { DEFAULT_CHROMA } from '../ai-tools/chromaKey'
+import { sequenceDuration } from '../core/time'
+
+export const DEFAULT_TRANSFORM: Transform = {
+  x: 0,
+  y: 0,
+  scale: 1,
+  rotation: 0,
+  opacity: 1,
+}
+
+export function makeSequenceClip(options: {
+  assetId: string
+  trackId: string
+  start: number
+  fps: number
+  frameCount: number
+  name: string
+  speed?: number
+}): Clip {
+  const speed = options.speed ?? 1
+  return {
+    id: uid('clip'),
+    trackId: options.trackId,
+    kind: 'sequence',
+    name: options.name,
+    start: options.start,
+    duration: sequenceDuration(options.frameCount, options.fps, speed),
+    assetId: options.assetId,
+    fps: options.fps,
+    speed,
+    transform: { ...DEFAULT_TRANSFORM },
+    chroma: { ...DEFAULT_CHROMA },
+  }
+}
+
+export function makeImageClip(options: {
+  assetId: string
+  trackId: string
+  start: number
+  name: string
+  duration?: number
+}): Clip {
+  return {
+    id: uid('clip'),
+    trackId: options.trackId,
+    kind: 'image',
+    name: options.name,
+    start: options.start,
+    duration: options.duration ?? 2,
+    assetId: options.assetId,
+    transform: { ...DEFAULT_TRANSFORM },
+    chroma: { ...DEFAULT_CHROMA },
+  }
+}
+
+export function makeVideoClip(options: {
+  assetId: string
+  trackId: string
+  start: number
+  name: string
+  duration: number
+}): Clip {
+  return {
+    id: uid('clip'),
+    trackId: options.trackId,
+    kind: 'video',
+    name: options.name,
+    start: options.start,
+    duration: options.duration,
+    assetId: options.assetId,
+    speed: 1,
+    transform: { ...DEFAULT_TRANSFORM },
+    chroma: { ...DEFAULT_CHROMA },
+  }
+}
+
+export function makeEffectClip(
+  effectId: string,
+  trackId: string,
+  start: number,
+  overrides: Partial<Clip> = {},
+): Clip {
+  const def = getEffect(effectId)
+  return {
+    id: uid('clip'),
+    trackId,
+    kind: 'effect',
+    name: def?.name ?? effectId,
+    start,
+    duration: def?.defaultDuration ?? 1,
+    effectId,
+    params: { ...(def?.defaults ?? { intensity: 0.6, size: 0.5, color: '#5b8cff', x: 0.5, y: 0.5 }) },
+    ...overrides,
+  }
+}
+
+export function makeAudioClip(
+  soundId: string,
+  trackId: string,
+  start: number,
+  overrides: Partial<Clip> = {},
+): Clip {
+  const def = SOUNDS_BY_ID[soundId]
+  return {
+    id: uid('clip'),
+    trackId,
+    kind: 'audio',
+    name: def?.name ?? soundId,
+    start,
+    duration: def?.duration ?? 1,
+    soundId,
+    volume: 1,
+    fadeIn: 0,
+    fadeOut: 0,
+    ...overrides,
+  }
+}
+
+export function makeTextClip(
+  presetId: string,
+  content: string,
+  trackId: string,
+  start: number,
+  overrides: Partial<Clip> = {},
+): Clip {
+  const preset = TEXT_PRESETS_BY_ID[presetId] ?? TEXT_PRESETS_BY_ID.title
+  return {
+    id: uid('clip'),
+    trackId,
+    kind: 'text',
+    name: content.slice(0, 24) || preset.label,
+    start,
+    duration: 2.5,
+    text: preset.build(content),
+    ...overrides,
+  }
+}
