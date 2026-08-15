@@ -2,57 +2,31 @@
  * File import.
  *
  * Selecting several photos at once produces a single stop-motion *sequence* asset
- * rather than N separate stills, because that is what the workflow actually is: the
- * photos are frames of one shot and their order is the animation.
+ * whose photographs become individually editable FrameItems: the photos are frames
+ * of one shot and their order is the animation.
  *
- * Imported bitmaps are downscaled to a sane ceiling before being kept. A phone camera
- * roll of 4000px stills would otherwise cost hundreds of megabytes for footage that
- * only ever renders at 1280x720.
+ * Originals are never destructively resized: the source Blob is stored as-is (in
+ * memory and IndexedDB), decoding to a bounded preview size happens lazily in the
+ * asset registry, and thumbnails are generated once here.
  */
 
-import type { MediaAsset } from '../state/types'
-import { assetRegistry, computePeaks, type DrawableFrame } from './assetRegistry'
+import type { FrameItem, MediaAsset } from '../state/types'
+import { assetRegistry, blobStore, computePeaks } from './assetRegistry'
+import { makeThumbnail, thumbnailStore } from './thumbnails'
 import { getAudioContext } from '../audio/engine'
 import { uid } from '../state/store'
+import { persistBlob, persistThumbnail } from '../persistence/projectRepository'
 
-const MAX_DIMENSION = 1920
-const THUMB_W = 192
-const THUMB_H = 108
-
-function thumbnailFrom(source: DrawableFrame, sw: number, sh: number): string {
-  const c = document.createElement('canvas')
-  c.width = THUMB_W
-  c.height = THUMB_H
-  const ctx = c.getContext('2d')
-  if (!ctx) return ''
-  ctx.fillStyle = '#0d0d14'
-  ctx.fillRect(0, 0, THUMB_W, THUMB_H)
-  // Cover-fit so the thumbnail matches how the frame is composited.
-  const scale = Math.max(THUMB_W / sw, THUMB_H / sh)
-  const dw = sw * scale
-  const dh = sh * scale
-  ctx.drawImage(source, (THUMB_W - dw) / 2, (THUMB_H - dh) / 2, dw, dh)
-  try {
-    return c.toDataURL('image/jpeg', 0.72)
-  } catch {
-    return ''
-  }
+export interface ImportProgress {
+  done: number
+  total: number
+  currentName: string
 }
 
-/** Decodes a file and downsamples it if it exceeds MAX_DIMENSION. */
-async function decodeImage(file: File): Promise<{ frame: DrawableFrame; w: number; h: number }> {
-  const bitmap = await createImageBitmap(file)
-  const { width, height } = bitmap
-  const largest = Math.max(width, height)
-
-  if (largest <= MAX_DIMENSION) return { frame: bitmap, w: width, h: height }
-
-  const scale = MAX_DIMENSION / largest
-  const w = Math.round(width * scale)
-  const h = Math.round(height * scale)
-  const resized = await createImageBitmap(bitmap, { resizeWidth: w, resizeHeight: h })
-  bitmap.close()
-  return { frame: resized, w, h }
+export interface ImportOutcome {
+  assets: MediaAsset[]
+  /** Files the browser could not decode, with the reason. */
+  skipped: { name: string; reason: string }[]
 }
 
 function naturalSort(a: File, b: File): number {
@@ -61,48 +35,92 @@ function naturalSort(a: File, b: File): number {
   return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
 }
 
+/** Decodes just enough of an image to know its size and produce a thumbnail. */
+async function probeImage(
+  file: File,
+): Promise<{ width: number; height: number; thumbnail: string } | null> {
+  try {
+    // createImageBitmap honours EXIF orientation ("from-image" is the default
+    // in the browsers we target), so portrait photos import upright.
+    const probe = await createImageBitmap(file, {
+      resizeWidth: 384,
+      resizeQuality: 'low',
+    })
+    const full = await createImageBitmap(file)
+    const size = { width: full.width, height: full.height }
+    full.close()
+    const thumbnail = makeThumbnail(probe, probe.width, probe.height)
+    probe.close()
+    return { ...size, thumbnail }
+  } catch {
+    return null
+  }
+}
+
 /**
- * Imports images. Two or more files become one sequence; a single file becomes a still.
+ * Imports images. Two or more files become one sequence of FrameItems; a single
+ * file becomes a still. Persists blobs and thumbnails as it goes.
  */
-export async function importImages(files: File[], fps: number): Promise<MediaAsset | null> {
+export async function importImages(
+  files: File[],
+  onProgress?: (p: ImportProgress) => void,
+): Promise<{ asset: MediaAsset | null; skipped: { name: string; reason: string }[] }> {
   const images = files.filter((f) => f.type.startsWith('image/'))
-  if (images.length === 0) return null
+  const skipped: { name: string; reason: string }[] = files
+    .filter((f) => !f.type.startsWith('image/'))
+    .map((f) => ({ name: f.name, reason: 'No es una imagen' }))
+  if (images.length === 0) return { asset: null, skipped }
 
   const ordered = [...images].sort(naturalSort)
-  const frames: DrawableFrame[] = []
+  const frames: FrameItem[] = []
   let width = 0
   let height = 0
 
-  for (const file of ordered) {
-    try {
-      const { frame, w, h } = await decodeImage(file)
-      frames.push(frame)
-      width ||= w
-      height ||= h
-    } catch {
-      // Skip anything the browser cannot decode rather than failing the whole import.
+  for (let i = 0; i < ordered.length; i++) {
+    const file = ordered[i]
+    onProgress?.({ done: i, total: ordered.length, currentName: file.name })
+
+    const probed = await probeImage(file)
+    if (!probed) {
+      skipped.push({ name: file.name, reason: 'El navegador no pudo decodificarla' })
       continue
     }
+
+    const blobId = uid('blob')
+    blobStore.put(blobId, file)
+    thumbnailStore.set(blobId, probed.thumbnail)
+    // Persistence is best-effort here; autosave surfaces storage errors globally.
+    void persistBlob(blobId, file).catch(() => {})
+    void persistThumbnail(blobId, probed.thumbnail).catch(() => {})
+
+    frames.push({ id: uid('frame'), blobId, hold: 1, enabled: true })
+    width ||= probed.width
+    height ||= probed.height
   }
 
-  if (frames.length === 0) return null
+  onProgress?.({ done: ordered.length, total: ordered.length, currentName: '' })
+  if (frames.length === 0) return { asset: null, skipped }
 
   const id = uid('asset')
-  assetRegistry.setFrames(id, frames)
-
   const isSequence = frames.length > 1
-  return {
+  const asset: MediaAsset = {
     id,
     kind: isSequence ? 'sequence' : 'image',
     name: isSequence
       ? `Secuencia (${frames.length} frames)`
       : ordered[0].name.replace(/\.[^.]+$/, ''),
+    frames,
     frameCount: frames.length,
-    duration: isSequence ? frames.length / fps : undefined,
     width,
     height,
-    thumbnail: thumbnailFrom(frames[0], width, height),
   }
+  // The bin card shows the first frame's thumbnail.
+  const first = thumbnailStore.get(frames[0].blobId)
+  if (first) {
+    thumbnailStore.set(id, first)
+    void persistThumbnail(id, first).catch(() => {})
+  }
+  return { asset, skipped }
 }
 
 export async function importVideo(file: File): Promise<MediaAsset | null> {
@@ -114,8 +132,6 @@ export async function importVideo(file: File): Promise<MediaAsset | null> {
   video.muted = true
   video.playsInline = true
   video.preload = 'auto'
-  // Needed so the element can be drawn into a canvas that we later read back.
-  video.crossOrigin = 'anonymous'
 
   const ready = await new Promise<boolean>((resolve) => {
     const done = () => resolve(true)
@@ -126,7 +142,7 @@ export async function importVideo(file: File): Promise<MediaAsset | null> {
     setTimeout(fail, 12000)
   })
 
-  if (!ready) {
+  if (!ready || !video.videoWidth) {
     URL.revokeObjectURL(url)
     return null
   }
@@ -139,7 +155,16 @@ export async function importVideo(file: File): Promise<MediaAsset | null> {
   })
 
   const id = uid('asset')
+  const blobId = uid('blob')
+  blobStore.put(blobId, file)
+  void persistBlob(blobId, file).catch(() => {})
   assetRegistry.setVideo(id, video, url)
+
+  const thumbnail = makeThumbnail(video, video.videoWidth, video.videoHeight)
+  if (thumbnail) {
+    thumbnailStore.set(id, thumbnail)
+    void persistThumbnail(id, thumbnail).catch(() => {})
+  }
 
   return {
     id,
@@ -149,7 +174,7 @@ export async function importVideo(file: File): Promise<MediaAsset | null> {
     duration: Number.isFinite(video.duration) ? video.duration : 5,
     width: video.videoWidth,
     height: video.videoHeight,
-    thumbnail: thumbnailFrom(video as never, video.videoWidth || 16, video.videoHeight || 9),
+    blobId,
   }
 }
 
@@ -165,6 +190,9 @@ export async function importAudio(file: File): Promise<MediaAsset | null> {
   }
 
   const id = uid('asset')
+  const blobId = uid('blob')
+  blobStore.put(blobId, file)
+  void persistBlob(blobId, file).catch(() => {})
   assetRegistry.setAudio(id, buffer, computePeaks(buffer))
 
   return {
@@ -173,30 +201,44 @@ export async function importAudio(file: File): Promise<MediaAsset | null> {
     name: file.name.replace(/\.[^.]+$/, ''),
     frameCount: 0,
     duration: buffer.duration,
-    thumbnail: '',
+    blobId,
   }
 }
 
 /** Routes a mixed drop/selection to the right importer. */
-export async function importFiles(files: File[], fps: number): Promise<MediaAsset[]> {
+export async function importFiles(
+  files: File[],
+  onProgress?: (p: ImportProgress) => void,
+): Promise<ImportOutcome> {
   const images = files.filter((f) => f.type.startsWith('image/'))
   const videos = files.filter((f) => f.type.startsWith('video/'))
   const audios = files.filter((f) => f.type.startsWith('audio/'))
+  const others = files.filter(
+    (f) =>
+      !f.type.startsWith('image/') && !f.type.startsWith('video/') && !f.type.startsWith('audio/'),
+  )
 
   const assets: MediaAsset[] = []
+  const skipped: { name: string; reason: string }[] = others.map((f) => ({
+    name: f.name,
+    reason: `Tipo no compatible (${f.type || 'desconocido'})`,
+  }))
 
   if (images.length > 0) {
-    const asset = await importImages(images, fps)
-    if (asset) assets.push(asset)
+    const result = await importImages(images, onProgress)
+    if (result.asset) assets.push(result.asset)
+    skipped.push(...result.skipped)
   }
   for (const file of videos) {
     const asset = await importVideo(file)
     if (asset) assets.push(asset)
+    else skipped.push({ name: file.name, reason: 'El navegador no pudo decodificar este video' })
   }
   for (const file of audios) {
     const asset = await importAudio(file)
     if (asset) assets.push(asset)
+    else skipped.push({ name: file.name, reason: 'El navegador no pudo decodificar este audio' })
   }
 
-  return assets
+  return { assets, skipped }
 }

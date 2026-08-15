@@ -32,14 +32,6 @@ export interface ExportResult {
   mimeType: string
 }
 
-export const RESOLUTIONS = [
-  { id: '720p', label: '720p', width: 1280, height: 720, note: 'Rápido · redes sociales' },
-  { id: '1080p', label: '1080p', width: 1920, height: 1080, note: 'Recomendado' },
-  { id: '4k', label: '4K', width: 3840, height: 2160, note: 'Exporta más lento' },
-] as const
-
-export const EXPORT_FPS = [12, 15, 24, 30]
-
 const MIME_CANDIDATES = [
   'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
   'video/mp4;codecs=avc1,mp4a',

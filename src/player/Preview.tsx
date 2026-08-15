@@ -11,6 +11,7 @@ import {
 import { useStore, projectDuration } from '../state/store'
 import { transport, useIsPlaying, useTime } from '../state/transport'
 import { formatTimecode } from '../ui/primitives'
+import { handleCanvasPick, useEyedropperActive } from './eyedropper'
 import { seekTo, stepFrames, togglePlayback, usePlaybackEngine } from './useEngine'
 
 function TimeReadout() {
@@ -75,6 +76,7 @@ export function Preview() {
   const project = useStore((s) => s.project)
   const playing = useIsPlaying()
   const [fullscreen, setFullscreen] = useState(false)
+  const pickingColor = useEyedropperActive()
 
   usePlaybackEngine(canvasRef)
 
@@ -128,8 +130,18 @@ export function Preview() {
             ref={canvasRef}
             width={project.width}
             height={project.height}
-            className="h-full w-full"
+            onClick={(e) => {
+              if (canvasRef.current) handleCanvasPick(canvasRef.current, e.clientX, e.clientY)
+            }}
+            className={`h-full w-full ${pickingColor ? 'cursor-crosshair' : ''}`}
           />
+          {pickingColor && (
+            <div className="pointer-events-none absolute inset-x-0 top-2 flex justify-center">
+              <span className="rounded-md bg-black/70 px-2.5 py-1 text-[11px] text-white">
+                Haz clic sobre el color a eliminar
+              </span>
+            </div>
+          )}
         </div>
       </div>
 

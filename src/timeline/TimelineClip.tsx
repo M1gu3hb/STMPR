@@ -3,6 +3,7 @@ import { Music, Sparkles, Type, Video } from 'lucide-react'
 import type { Clip, MediaAsset } from '../state/types'
 import { peaksForClip } from '../audio/engine'
 import { getEffect } from '../effects/catalog'
+import { useThumbnail } from '../media/thumbnails'
 
 const KIND_STYLES: Record<string, string> = {
   sequence: 'from-indigo-500/85 to-indigo-700/85 border-indigo-400/50',
@@ -55,6 +56,7 @@ export function TimelineClip({
   height,
   selected,
   onPointerDown,
+  onTrimPointerDown,
 }: {
   clip: Clip
   asset?: MediaAsset
@@ -63,10 +65,12 @@ export function TimelineClip({
   height: number
   selected: boolean
   onPointerDown: (event: React.PointerEvent) => void
+  onTrimPointerDown: (event: React.PointerEvent, edge: 'left' | 'right') => void
 }) {
   const style = KIND_STYLES[clip.kind] ?? KIND_STYLES.sequence
   const effect = getEffect(clip.effectId)
   const tooNarrow = width < 46
+  const thumbnail = useThumbnail(asset?.id)
 
   return (
     <div
@@ -81,11 +85,11 @@ export function TimelineClip({
     >
       {/* Sequence and video clips get a filmstrip of their own thumbnail. */}
       {(clip.kind === 'sequence' || clip.kind === 'image' || clip.kind === 'video') &&
-        asset?.thumbnail && (
+        thumbnail && (
           <div
             className="absolute inset-0 opacity-55"
             style={{
-              backgroundImage: `url(${asset.thumbnail})`,
+              backgroundImage: `url(${thumbnail})`,
               backgroundSize: 'auto 100%',
               backgroundRepeat: 'repeat-x',
             }}
@@ -116,8 +120,30 @@ export function TimelineClip({
       {/* Frame count badge makes the stop-motion nature of a clip legible at a glance. */}
       {clip.kind === 'sequence' && width > 96 && (
         <span className="absolute bottom-1 right-1.5 rounded bg-black/55 px-1 py-px font-mono text-[9px] text-white/85">
-          {asset?.frameCount ?? '—'}f · {clip.fps}fps
+          {asset?.frames?.length ?? asset?.frameCount ?? '—'}f · {clip.fps}fps
         </span>
+      )}
+
+      {/* Trim handles — visible on hover/selection, wide enough to actually grab. */}
+      {width > 26 && (
+        <>
+          <div
+            onPointerDown={(e) => onTrimPointerDown(e, 'left')}
+            title="Recortar inicio"
+            className={[
+              'absolute inset-y-0 left-0 w-2 cursor-ew-resize',
+              selected ? 'bg-white/25' : 'opacity-0 hover:opacity-100 hover:bg-white/20',
+            ].join(' ')}
+          />
+          <div
+            onPointerDown={(e) => onTrimPointerDown(e, 'right')}
+            title="Recortar final"
+            className={[
+              'absolute inset-y-0 right-0 w-2 cursor-ew-resize',
+              selected ? 'bg-white/25' : 'opacity-0 hover:opacity-100 hover:bg-white/20',
+            ].join(' ')}
+          />
+        </>
       )}
     </div>
   )

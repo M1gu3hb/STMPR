@@ -10,7 +10,8 @@
 import { useEffect, useRef } from 'react'
 import { useStore, projectDuration } from '../state/store'
 import { transport } from '../state/transport'
-import { pauseAllVideos, renderFrame } from './compositor'
+import { pauseAllVideos, prefetchAround, renderFrame } from './compositor'
+import { onFrameDecoded } from '../media/assetRegistry'
 import { resumeAudio, scheduleProject, stopAllAudio } from '../audio/engine'
 
 export function usePlaybackEngine(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
@@ -18,16 +19,21 @@ export function usePlaybackEngine(canvasRef: React.RefObject<HTMLCanvasElement |
   const playStartRef = useRef({ wall: 0, time: 0 })
 
   useEffect(() => {
-    // Any store change (a clip moved, a parameter tweaked) invalidates the frame.
+    // Any store change (a clip moved, a parameter tweaked) invalidates the frame,
+    // and so does a lazily-decoded still arriving from IndexedDB.
     const unsubStore = useStore.subscribe(() => {
       dirtyRef.current = true
     })
     const unsubTransport = transport.subscribe(() => {
       dirtyRef.current = true
     })
+    const unsubDecoded = onFrameDecoded(() => {
+      dirtyRef.current = true
+    })
     return () => {
       unsubStore()
       unsubTransport()
+      unsubDecoded()
     }
   }, [])
 
@@ -64,6 +70,8 @@ export function usePlaybackEngine(canvasRef: React.RefObject<HTMLCanvasElement |
           transport.setPlaying(false)
         } else {
           transport.setTime(next)
+          // Keep the next second of stills warm so playback never shows holes.
+          prefetchAround(project, next)
         }
       }
 

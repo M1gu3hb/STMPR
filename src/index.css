@@ -124,6 +124,24 @@
     border: 1px solid var(--color-line-soft);
   }
 
+  /* Small icon button used by the frame-strip toolbar. */
+  .strip-btn {
+    border-radius: 0.375rem;
+    padding: 0.3rem;
+    color: var(--color-ink-dim);
+    transition: color 0.12s ease, background-color 0.12s ease;
+  }
+
+  .strip-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--color-ink);
+  }
+
+  .strip-btn:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+  }
+
   .no-scrollbar::-webkit-scrollbar {
     display: none;
   }

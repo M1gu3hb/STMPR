@@ -1,16 +1,34 @@
 import { useEffect, useRef, useState } from 'react'
 import { useStore } from './state/store'
+import { transport } from './state/transport'
 import { TopBar } from './editor/TopBar'
 import { Sidebar } from './editor/Sidebar'
 import { Preview } from './player/Preview'
 import { Timeline } from './timeline/Timeline'
 import { Inspector } from './panels/Inspector'
+import { FrameStrip } from './panels/FrameStrip'
 import { Onboarding } from './editor/Onboarding'
 import { ExportModal } from './export/ExportModal'
-import { buildDemoProject, registerDemoAssets } from './demo/demoProject'
-import { hasSeenOnboarding, loadProject } from './state/persistence'
+import { ProjectsModal } from './editor/ProjectsModal'
+import { CaptureStudio } from './capture/CaptureStudio'
+import { ErrorBoundary } from './editor/ErrorBoundary'
+import { buildDemoProject } from './demo/demoProject'
+import {
+  flushSave,
+  installResolvers,
+  migrateLegacyLocalStorage,
+  parseProjectRow,
+  restoreProjectRuntime,
+  scheduleAutosave,
+} from './persistence/projectRepository'
+import { db } from './persistence/database'
+import {
+  hasSeenOnboarding,
+  lastOpenProjectId,
+  rememberOpenProject,
+} from './persistence/settings'
 
-/** Transient status message, bottom-centre. */
+/** Transient status message, top-centre (bottom would cover the timeline). */
 function Toast() {
   const toast = useStore((s) => s.toast)
   const showToast = useStore((s) => s.showToast)
@@ -24,7 +42,6 @@ function Toast() {
   if (!toast) return null
 
   return (
-    // Anchored below the top bar: at the bottom it would sit on top of the timeline.
     <div className="pointer-events-none fixed left-1/2 top-16 z-40 -translate-x-1/2">
       <div className="animate-fade-in rounded-lg border border-line bg-panel-3/95 px-4 py-2.5 text-xs text-ink shadow-[0_10px_40px_-10px_rgba(0,0,0,0.9)] backdrop-blur">
         {toast}
@@ -33,24 +50,90 @@ function Toast() {
   )
 }
 
+/**
+ * Bootstraps the editor: wires persistence, restores the last open project (or the
+ * legacy localStorage save, or the demo) and starts autosave.
+ */
+async function bootstrap(): Promise<void> {
+  installResolvers()
+
+  const legacy = await migrateLegacyLocalStorage().catch(() => null)
+
+  let restored = legacy
+  if (!restored) {
+    const lastId = lastOpenProjectId()
+    if (lastId) {
+      try {
+        const row = await db.projects.get(lastId)
+        restored = row ? parseProjectRow(row.json) : null
+      } catch {
+        restored = null
+      }
+    }
+  }
+
+  if (restored) {
+    const report = await restoreProjectRuntime(restored)
+    if (report.ok || restored.assets.some((a) => a.builtIn)) {
+      useStore.getState().loadProject(restored)
+      rememberOpenProject(restored.id)
+      if (!report.ok) {
+        useStore
+          .getState()
+          .showToast(`Falta media de: ${report.missingAssets.slice(0, 3).join(', ')}.`)
+      }
+      return
+    }
+  }
+
+  const demo = buildDemoProject(12)
+  await restoreProjectRuntime(demo)
+  useStore.getState().loadProject(demo)
+  rememberOpenProject(demo.id)
+}
+
 export function App() {
   // Read on first render rather than in an effect, so the tour never flashes in
   // after the editor has already painted.
   const [showOnboarding, setShowOnboarding] = useState(() => !hasSeenOnboarding())
   const [showExport, setShowExport] = useState(false)
+  const [showProjects, setShowProjects] = useState(false)
+  const [ready, setReady] = useState(false)
+  const captureOpen = useStore((s) => s.captureOpen)
+  const setCaptureOpen = useStore((s) => s.setCaptureOpen)
   const bootstrapped = useRef(false)
 
-  // Bootstrap: register the built-in footage, then restore a save or load the demo.
   useEffect(() => {
     if (bootstrapped.current) return
     bootstrapped.current = true
+    void bootstrap()
+      .catch(() => {
+        // IndexedDB unavailable (private mode): still run, just without persistence.
+        useStore.getState().loadProject(buildDemoProject(12))
+        useStore
+          .getState()
+          .showToast('Este navegador no permite guardar localmente; los cambios no persistirán.')
+      })
+      .finally(() => setReady(true))
+  }, [])
 
-    const store = useStore.getState()
-    const assets = registerDemoAssets(12)
-    store.addAssets(assets)
-
-    const saved = loadProject()
-    useStore.setState({ project: saved ?? buildDemoProject(12) })
+  // Autosave: any project mutation schedules a debounced write to IndexedDB.
+  useEffect(() => {
+    let lastProject = useStore.getState().project
+    const unsub = useStore.subscribe((state) => {
+      if (state.project !== lastProject) {
+        lastProject = state.project
+        scheduleAutosave(() => useStore.getState().project)
+      }
+    })
+    const onBeforeUnload = () => {
+      void flushSave(useStore.getState().project)
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => {
+      unsub()
+      window.removeEventListener('beforeunload', onBeforeUnload)
+    }
   }, [])
 
   // Global editing shortcuts.
@@ -70,12 +153,28 @@ export function App() {
       } else if (mod && e.key.toLowerCase() === 'y') {
         e.preventDefault()
         store.redo()
+      } else if (mod && e.key.toLowerCase() === 'd') {
+        // Duplicate the selected clip in place (shifted right by its duration).
+        const clip = store.project.clips.find((c) => c.id === store.selectedClipId)
+        if (clip) {
+          e.preventDefault()
+          const copy = { ...clip, id: `${clip.id}_d${Date.now().toString(36)}`, start: clip.start + clip.duration }
+          store.addClip(copy)
+          store.selectClip(copy.id)
+        }
+      } else if (e.key === 's' || e.key === 'S') {
+        if (store.selectedClipId) {
+          e.preventDefault()
+          store.splitClipAt(transport.getTime())
+        }
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (store.selectedFrameIds.length > 0) return // the strip handles frames
         if (!store.selectedClipId) return
         e.preventDefault()
         store.removeClip(store.selectedClipId)
       } else if (e.key === 'Escape') {
         store.selectClip(null)
+        store.selectFrames([])
       }
     }
     window.addEventListener('keydown', onKey)
@@ -83,28 +182,33 @@ export function App() {
   }, [])
 
   return (
-    <div className="flex h-full min-w-[720px] flex-col overflow-hidden bg-base">
-      <TopBar onExport={() => setShowExport(true)} />
+    <ErrorBoundary>
+      <div className="flex h-full min-w-[720px] flex-col overflow-hidden bg-base">
+        <TopBar onExport={() => setShowExport(true)} onOpenProjects={() => setShowProjects(true)} />
 
-      <div className="flex min-h-0 flex-1">
-        <Sidebar />
+        <div className="flex min-h-0 flex-1">
+          <Sidebar />
 
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <Preview />
-          <div className="h-[300px] shrink-0">
-            <Timeline />
+          <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <Preview />
+            <FrameStrip />
+            <div className="h-[264px] shrink-0">
+              <Timeline />
+            </div>
+          </main>
+
+          {/* Hidden on narrow screens so the editor degrades instead of breaking. */}
+          <div className="hidden lg:flex">
+            <Inspector />
           </div>
-        </main>
-
-        {/* Hidden on narrow screens so the editor degrades instead of breaking. */}
-        <div className="hidden lg:flex">
-          <Inspector />
         </div>
-      </div>
 
-      {showOnboarding && <Onboarding onClose={() => setShowOnboarding(false)} />}
-      {showExport && <ExportModal onClose={() => setShowExport(false)} />}
-      <Toast />
-    </div>
+        {ready && showOnboarding && <Onboarding onClose={() => setShowOnboarding(false)} />}
+        {showExport && <ExportModal onClose={() => setShowExport(false)} />}
+        {showProjects && <ProjectsModal onClose={() => setShowProjects(false)} />}
+        {captureOpen && <CaptureStudio onClose={() => setCaptureOpen(false)} />}
+        <Toast />
+      </div>
+    </ErrorBoundary>
   )
 }

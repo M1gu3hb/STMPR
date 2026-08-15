@@ -1,19 +1,27 @@
 /**
  * Frame compositor.
  *
- * `renderFrame` is the single source of truth for what a frame looks like. Both the
- * live preview and the exporter call it, so what the user sees is exactly what gets
- * recorded — there is no second rendering path to drift out of sync.
+ * `renderFrame` is the single source of truth for what a frame looks like. The live
+ * preview, thumbnails and both exporters call it, so what the user sees is exactly
+ * what gets recorded — there is no second rendering path to drift out of sync.
  *
  * Pipeline, in order:
  *   1. media + overlay effects are drawn into a content buffer
  *   2. the buffer is composited onto the output through the virtual camera
  *      (shake / zoom / handheld / motion blur)
  *   3. full-frame post passes run last (flash, glitch, vignette, transitions)
+ *
+ * Media decoding is asynchronous; `prepareFrame` awaits every still and video frame
+ * a timestamp needs, so export composes complete frames and playback can prefetch.
  */
 
 import type { Clip, Project } from '../state/types'
-import { assetRegistry, type DrawableFrame } from '../media/assetRegistry'
+import {
+  assetRegistry,
+  ensureDecoded,
+  getDecoded,
+  type DrawableFrame,
+} from '../media/assetRegistry'
 import { getEffect } from '../effects/catalog'
 import {
   CAMERA_RENDERERS,
@@ -26,12 +34,14 @@ import {
 } from '../effects/renderers'
 import { applyChromaKey } from '../ai-tools/chromaKey'
 import { drawText } from '../text/presets'
-import { VIDEO_TRACK_ORDER } from '../state/store'
-import { frameIndexAt } from '../core/time'
+import { VIDEO_TRACK_ORDER, clipSourceTick, findAsset } from '../state/store'
+import { frameIndexAtTick } from '../core/time'
 
 export interface RenderOptions {
   /** Playing back (video elements run freely) vs scrubbing (video elements seek). */
   playing?: boolean
+  /** Export mode: video elements are seeked exactly, never left free-running. */
+  exact?: boolean
 }
 
 const buffers: Record<string, HTMLCanvasElement> = {}
@@ -49,24 +59,65 @@ function buffer(name: string, w: number, h: number): HTMLCanvasElement {
   return c
 }
 
-function frameSize(frame: DrawableFrame): { w: number; h: number } {
-  if (frame instanceof HTMLImageElement) {
+/** Real pixel dimensions of any drawable, including <video> (videoWidth, not width). */
+function frameSize(frame: DrawableFrame | HTMLVideoElement): { w: number; h: number } {
+  if (typeof HTMLVideoElement !== 'undefined' && frame instanceof HTMLVideoElement) {
+    return { w: frame.videoWidth, h: frame.videoHeight }
+  }
+  if (typeof HTMLImageElement !== 'undefined' && frame instanceof HTMLImageElement) {
     return { w: frame.naturalWidth || frame.width, h: frame.naturalHeight || frame.height }
   }
   return { w: frame.width, h: frame.height }
 }
 
-/** Index of the still that a stop-motion clip shows at `localTime`. */
+/** Index of the still that a stop-motion clip shows at `localTime` (offset-aware). */
 export function sequenceFrameIndex(clip: Clip, localTime: number): number {
-  return frameIndexAt(localTime, clip.fps ?? 12, clip.speed ?? 1)
+  return clipSourceTick(clip, localTime)
 }
 
 export function clipIsActive(clip: Clip, time: number): boolean {
   return time >= clip.start && time < clip.start + clip.duration
 }
 
+/**
+ * Resolves the still a sequence/image clip shows at `localTime`:
+ * frames[] assets honour holds, disabled frames and the clip's source tick offset;
+ * provider assets index directly.
+ */
+function resolveSequenceFrame(
+  project: Project,
+  clip: Clip,
+  localTime: number,
+): { frame?: DrawableFrame; frameKey: string } {
+  const asset = findAsset(project, clip.assetId)
+  const tick = clip.kind === 'image' ? 0 : clipSourceTick(clip, Math.max(0, localTime))
+
+  if (asset?.frames) {
+    const index = frameIndexAtTick(asset.frames, tick)
+    if (index < 0) return { frameKey: 'none' }
+    const blobId = asset.frames[index].blobId
+    return { frame: getDecoded(blobId), frameKey: blobId }
+  }
+
+  return {
+    frame: assetRegistry.getProviderFrame(clip.assetId, tick),
+    frameKey: `p${Math.min(tick, assetRegistry.providerFrameCount(clip.assetId) - 1)}`,
+  }
+}
+
+/** The blob a sequence clip needs at `localTime`, for prefetch/prepare. */
+function sequenceBlobAt(project: Project, clip: Clip, localTime: number): string | null {
+  const asset = findAsset(project, clip.assetId)
+  if (!asset?.frames) return null
+  const tick = clip.kind === 'image' ? 0 : clipSourceTick(clip, Math.max(0, localTime))
+  const index = frameIndexAtTick(asset.frames, tick)
+  return index >= 0 ? asset.frames[index].blobId : null
+}
+
 function effectFrame(clip: Clip, time: number, w: number, h: number): EffectFrame {
-  const local = time - clip.start
+  const phase = clip.phaseOffsetSec ?? 0
+  const local = time - clip.start + phase
+  const total = clip.sourceDurationSec ?? clip.duration + phase
   const def = getEffect(clip.effectId)
   return {
     params: clip.params ?? {
@@ -77,11 +128,12 @@ function effectFrame(clip: Clip, time: number, w: number, h: number): EffectFram
       y: 0.5,
       variant: def?.defaults.variant,
     },
-    progress: Math.max(0, Math.min(1, local / Math.max(0.0001, clip.duration))),
+    progress: Math.max(0, Math.min(1, local / Math.max(0.0001, total))),
     t: local,
     w,
     h,
-    seed: hashString(clip.id),
+    // Seeded by name so both halves of a split effect render the same animation.
+    seed: hashString(clip.effectId ?? clip.id),
   }
 }
 
@@ -93,15 +145,15 @@ function effectFrame(clip: Clip, time: number, w: number, h: number): EffectFram
 function drawMedia(
   ctx: CanvasRenderingContext2D,
   clip: Clip,
-  source: DrawableFrame,
+  source: DrawableFrame | HTMLVideoElement,
   projW: number,
   projH: number,
   cacheKey: string,
 ) {
-  let drawable: DrawableFrame = source
+  let drawable: DrawableFrame | HTMLVideoElement = source
 
   if (clip.chroma?.enabled) {
-    const keyed = applyChromaKey(source, clip.chroma, cacheKey)
+    const keyed = applyChromaKey(source as DrawableFrame, clip.chroma, cacheKey)
     if (keyed) drawable = keyed
   }
 
@@ -118,14 +170,19 @@ function drawMedia(
   ctx.globalAlpha = Math.max(0, Math.min(1, t.opacity))
   ctx.translate(projW / 2 + t.x, projH / 2 + t.y)
   if (t.rotation) ctx.rotate((t.rotation * Math.PI) / 180)
-  ctx.drawImage(drawable, -dw / 2, -dh / 2, dw, dh)
+  ctx.drawImage(drawable as CanvasImageSource, -dw / 2, -dh / 2, dw, dh)
   ctx.restore()
 }
 
+/** Source time of a video clip at clip-local time, honouring offset and speed. */
+function videoSourceTime(clip: Clip, localTime: number): number {
+  return (clip.sourceStartSec ?? 0) + Math.max(0, localTime) * (clip.speed ?? 1)
+}
+
 /** Keeps a <video> element roughly in step with the timeline. */
-function syncVideo(video: HTMLVideoElement, localTime: number, playing: boolean) {
+function syncVideo(video: HTMLVideoElement, sourceTime: number, playing: boolean) {
   if (video.readyState < 2) return
-  const target = Math.min(localTime, Math.max(0, (video.duration || 0) - 0.05))
+  const target = Math.min(sourceTime, Math.max(0, (video.duration || 0) - 0.05))
   if (playing) {
     // Only correct when drift becomes visible; seeking every frame stutters badly.
     if (Math.abs(video.currentTime - target) > 0.34) video.currentTime = target
@@ -133,6 +190,66 @@ function syncVideo(video: HTMLVideoElement, localTime: number, playing: boolean)
   } else {
     if (!video.paused) video.pause()
     if (Math.abs(video.currentTime - target) > 0.04) video.currentTime = target
+  }
+}
+
+/** Seeks a <video> to an exact time and resolves when the frame is displayed. */
+function seekVideoExact(video: HTMLVideoElement, sourceTime: number): Promise<void> {
+  return new Promise((resolve) => {
+    if (video.readyState < 1) {
+      resolve()
+      return
+    }
+    const target = Math.min(sourceTime, Math.max(0, (video.duration || 0) - 0.05))
+    if (Math.abs(video.currentTime - target) < 0.001 && video.readyState >= 2) {
+      resolve()
+      return
+    }
+    const done = () => {
+      video.removeEventListener('seeked', done)
+      resolve()
+    }
+    video.addEventListener('seeked', done)
+    if (!video.paused) video.pause()
+    video.currentTime = target
+    // Safety valve — a decoder that never fires `seeked` must not hang an export.
+    setTimeout(done, 1500)
+  })
+}
+
+/**
+ * Awaits every asset the frame at `time` needs: decoded stills and exactly-seeked
+ * video elements. Export calls this before each renderFrame; playback calls it
+ * opportunistically around the playhead (prefetch).
+ */
+export async function prepareFrame(project: Project, time: number): Promise<void> {
+  const tasks: Promise<unknown>[] = []
+  for (const clip of project.clips) {
+    if (!clipIsActive(clip, time)) continue
+    const local = time - clip.start
+    if (clip.kind === 'sequence' || clip.kind === 'image') {
+      const blobId = sequenceBlobAt(project, clip, local)
+      if (blobId) tasks.push(ensureDecoded(blobId))
+    } else if (clip.kind === 'video') {
+      const video = assetRegistry.getVideo(clip.assetId)
+      if (video) tasks.push(seekVideoExact(video, videoSourceTime(clip, local)))
+    }
+  }
+  await Promise.all(tasks)
+}
+
+/** Fire-and-forget decode of the stills needed shortly after `time`. */
+export function prefetchAround(project: Project, time: number, horizonSec = 1) {
+  for (const clip of project.clips) {
+    if (clip.kind !== 'sequence') continue
+    const from = Math.max(clip.start, time)
+    const to = Math.min(clip.start + clip.duration, time + horizonSec)
+    if (from >= to) continue
+    const step = 1 / ((clip.fps ?? 12) * (clip.speed ?? 1))
+    for (let t = from; t < to; t += step) {
+      const blobId = sequenceBlobAt(project, clip, t - clip.start)
+      if (blobId) void ensureDecoded(blobId)
+    }
   }
 }
 
@@ -174,14 +291,21 @@ export function renderFrame(
       const local = time - clip.start
 
       if (clip.kind === 'sequence' || clip.kind === 'image') {
-        const index = clip.kind === 'image' ? 0 : sequenceFrameIndex(clip, local)
-        const frame = assetRegistry.getFrame(clip.assetId, index)
-        if (frame) drawMedia(cctx, clip, frame, w, h, `${clip.id}:${index}`)
+        const { frame, frameKey } = resolveSequenceFrame(project, clip, local)
+        // Chroma cache key = clip + concrete source frame; parameter changes are
+        // detected inside applyChromaKey via the settings signature.
+        if (frame) drawMedia(cctx, clip, frame, w, h, `${clip.id}:${frameKey}`)
       } else if (clip.kind === 'video') {
         const video = assetRegistry.getVideo(clip.assetId)
         if (video) {
-          syncVideo(video, local * (clip.speed ?? 1), playing)
-          if (video.readyState >= 2) drawMedia(cctx, clip, video as never, w, h, `${clip.id}:v`)
+          const sourceTime = videoSourceTime(clip, local)
+          if (!options.exact) syncVideo(video, sourceTime, playing)
+          if (video.readyState >= 2) {
+            // Keying a video re-reads pixels whenever the displayed frame changes:
+            // the key advances with currentTime instead of freezing on frame one.
+            const frameKey = `v${Math.round(video.currentTime * 1000)}`
+            drawMedia(cctx, clip, video, w, h, `${clip.id}:${frameKey}`)
+          }
         }
       } else if (clip.kind === 'text' && clip.text) {
         // Short fade at both ends so titles never pop on and off.
@@ -242,6 +366,32 @@ export function renderFrame(
   ctx.setTransform(1, 0, 0, 1, 0, 0)
   ctx.globalAlpha = 1
   ctx.filter = 'none'
+}
+
+/**
+ * Resolves the pixels a visual clip shows at `localTime`, as a drawable — used by
+ * the AI tools so background detection works for sequences, images AND video.
+ */
+export function resolveClipStill(
+  project: Project,
+  clip: Clip,
+  localTime: number,
+): DrawableFrame | null {
+  if (clip.kind === 'sequence' || clip.kind === 'image') {
+    return resolveSequenceFrame(project, clip, localTime).frame ?? null
+  }
+  if (clip.kind === 'video') {
+    const video = assetRegistry.getVideo(clip.assetId)
+    if (!video || video.readyState < 2 || !video.videoWidth) return null
+    const snap = document.createElement('canvas')
+    snap.width = video.videoWidth
+    snap.height = video.videoHeight
+    const sctx = snap.getContext('2d')
+    if (!sctx) return null
+    sctx.drawImage(video, 0, 0)
+    return snap
+  }
+  return null
 }
 
 /** Pauses every <video> used by the project — called when playback stops. */

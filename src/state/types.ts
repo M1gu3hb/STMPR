@@ -84,6 +84,16 @@ export interface Clip {
   /** Seconds. */
   duration: number
 
+  // --- source mapping (what makes split/trim real instead of a restart) ---
+  /** Sequences: first source tick this clip shows (ticks = hold-expanded frames). */
+  sourceTickOffset?: number
+  /** Video & audio: seconds into the source where this clip begins. */
+  sourceStartSec?: number
+  /** Effects: seconds of the effect's life already elapsed when this clip starts. */
+  phaseOffsetSec?: number
+  /** Effects: the full conceptual length; progress = (local+phase)/sourceDurationSec. */
+  sourceDurationSec?: number
+
   // --- visual media (sequence | video | image) ---
   assetId?: string
   /** Playback rate for stop-motion sequences, in frames per second. */
@@ -109,7 +119,13 @@ export interface Clip {
   fadeOut?: number
 }
 
+/** Bumped on breaking model changes; persistence migrates older versions forward. */
+export const PROJECT_SCHEMA_VERSION = 2
+
 export interface Project {
+  /** Stable identity used by persistence; assigned on creation. */
+  id: string
+  schemaVersion: number
   name: string
   width: number
   height: number
@@ -117,25 +133,48 @@ export interface Project {
   fps: number
   tracks: Track[]
   clips: Clip[]
+  /** Media bin — assets belong to the project so save/load/export travel together. */
+  assets: MediaAsset[]
+  createdAt: number
+  modifiedAt: number
 }
 
 export type MediaKind = 'sequence' | 'video' | 'image' | 'audio'
 
-/** Lightweight metadata describing something in the media bin. */
+/**
+ * One photograph of a stop-motion sequence. Frames reference blobs by id — the
+ * pixels live in the asset registry / IndexedDB, never in application state.
+ */
+export interface FrameItem {
+  id: string
+  /** Key into the blob store; duplicated frames share the same blobId. */
+  blobId: string
+  /** Timeline ticks this frame occupies (exposure/hold). Minimum 1. */
+  hold: number
+  enabled: boolean
+  note?: string
+}
+
+/** Lightweight metadata describing something in the media bin. All serialisable. */
 export interface MediaAsset {
   id: string
   kind: MediaKind
   name: string
-  /** Frame count for sequences, 1 for stills. */
+  /**
+   * Editable frames for imported/captured sequences. Built-in demo sequences render
+   * procedurally instead (no frames[]) and can be materialised on demand.
+   */
+  frames?: FrameItem[]
+  /** Frame count for provider-based sequences; for frames[] assets it is derived. */
   frameCount: number
   /** Natural duration in seconds — videos and audio only. */
   duration?: number
   width?: number
   height?: number
-  /** data: URL used for the bin thumbnail. Kept small (see THUMB_SIZE). */
-  thumbnail: string
+  /** Blob key for video/audio originals (sequences reference blobs per frame). */
+  blobId?: string
   /** True for assets shipped with the demo project. */
   builtIn?: boolean
 }
 
-export type SidebarSection = 'media' | 'effects' | 'sounds' | 'text' | 'ai'
+export type SidebarSection = 'media' | 'capture' | 'effects' | 'sounds' | 'text' | 'ai'

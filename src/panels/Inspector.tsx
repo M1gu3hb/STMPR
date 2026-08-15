@@ -1,9 +1,10 @@
 import { MousePointer2, Trash2 } from 'lucide-react'
-import { useStore } from '../state/store'
-import { assetRegistry } from '../media/assetRegistry'
+import { useStore, assetTicks, findAsset } from '../state/store'
 import { getEffect } from '../effects/catalog'
 import { TEXT_FONTS } from '../text/presets'
 import { DEFAULT_TRANSFORM } from '../state/factories'
+import { resizeClipRight } from '../state/clipOps'
+import { ticksDuration } from '../core/time'
 import { ColorField, EmptyHint, SectionTitle, Segmented, Slider } from '../ui/primitives'
 import type { Clip } from '../state/types'
 
@@ -27,13 +28,14 @@ function MediaProperties({ clip }: { clip: Clip }) {
   const patch = (next: Partial<typeof transform>) =>
     updateClip(clip.id, { transform: { ...transform, ...next } })
 
-  const frameCount = assetRegistry.frameCount(clip.assetId)
+  const ticks = assetTicks(findAsset(project, clip.assetId))
+  const remainingTicks = Math.max(0, ticks - Math.floor(clip.sourceTickOffset ?? 0))
 
-  /** For sequences, duration and speed are two views of the same thing. */
+  /** For sequences, duration is derived: change speed and the duration follows. */
   const setSpeed = (speed: number) => {
-    if (clip.kind === 'sequence' && frameCount > 0) {
+    if (clip.kind === 'sequence' && remainingTicks > 0) {
       const fps = clip.fps ?? project.fps
-      updateClip(clip.id, { speed, duration: frameCount / (fps * speed) })
+      updateClip(clip.id, { speed, duration: ticksDuration(remainingTicks, fps, speed) })
     } else {
       updateClip(clip.id, { speed, duration: clip.duration })
     }
@@ -103,19 +105,21 @@ function MediaProperties({ clip }: { clip: Clip }) {
           onChange={setSpeed}
           format={(v) => `${v.toFixed(2)}×`}
         />
-        <Slider
-          label="Duración"
-          min={0.1}
-          max={30}
-          step={0.05}
-          value={clip.duration}
-          onCommit={pushHistory}
-          onChange={(duration) => updateClip(clip.id, { duration })}
-          format={(v) => `${v.toFixed(2)} s`}
-        />
+        {clip.kind !== 'sequence' && (
+          <Slider
+            label="Duración"
+            min={0.1}
+            max={30}
+            step={0.05}
+            value={clip.duration}
+            onCommit={pushHistory}
+            onChange={(duration) => updateClip(clip.id, { duration })}
+            format={(v) => `${v.toFixed(2)} s`}
+          />
+        )}
         {clip.kind === 'sequence' && (
           <p className="font-mono text-[10.5px] text-ink-faint">
-            {frameCount} frames · {clip.fps} FPS
+            {remainingTicks} ticks · {clip.fps} FPS · la duración sale de los frames y sus holds
           </p>
         )}
       </Group>
@@ -215,7 +219,7 @@ function EffectProperties({ clip }: { clip: Clip }) {
             step={0.05}
             value={clip.duration}
             onCommit={pushHistory}
-            onChange={(duration) => updateClip(clip.id, { duration })}
+            onChange={(duration) => updateClip(clip.id, resizeClipRight(clip, duration))}
             format={(v) => `${v.toFixed(2)} s`}
           />
         )}

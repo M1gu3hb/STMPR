@@ -6,12 +6,14 @@
  * immediately shows a finished-looking scene.
  *
  * All footage is generated locally (see diorama.ts) — no external URLs to break during
- * a presentation, and nothing to license.
+ * a presentation, and nothing to license. It also serves as a deterministic fixture
+ * for the E2E tests.
  */
 
-import type { MediaAsset, Project } from '../state/types'
-import { assetRegistry } from '../media/assetRegistry'
-import { emptyProject } from '../state/store'
+import type { FrameItem, MediaAsset, Project } from '../state/types'
+import { assetRegistry, blobStore } from '../media/assetRegistry'
+import { makeThumbnail, thumbnailStore } from '../media/thumbnails'
+import { emptyProject, uid } from '../state/store'
 import {
   makeAudioClip,
   makeEffectClip,
@@ -30,14 +32,10 @@ export const DEMO_WIDE_ID = 'demo-wide'
 export const DEMO_IMPACT_ID = 'demo-impact'
 export const DEMO_GREEN_ID = 'demo-green'
 
-const THUMB_W = 192
-const THUMB_H = 108
-
-/** Renders a small JPEG preview for the media bin — kept tiny on purpose. */
-function makeThumbnail(render: (target: HTMLCanvasElement) => void): string {
+function demoThumbnail(render: (target: HTMLCanvasElement) => void): string {
   const c = document.createElement('canvas')
-  c.width = THUMB_W
-  c.height = THUMB_H
+  c.width = 192
+  c.height = 108
   render(c)
   try {
     return c.toDataURL('image/jpeg', 0.72)
@@ -49,10 +47,10 @@ function makeThumbnail(render: (target: HTMLCanvasElement) => void): string {
 let registered = false
 
 /**
- * Registers the demo footage as on-demand frame providers.
- * Only thumbnails are rendered up front, so startup stays fast.
+ * Registers the demo footage as on-demand frame providers plus their thumbnails.
+ * Idempotent — safe to call from bootstrap, restore and migration paths.
  */
-export function registerDemoAssets(fps: number): MediaAsset[] {
+export function registerDemoAssets(): MediaAsset[] {
   const wide: MediaAsset = {
     id: DEMO_WIDE_ID,
     kind: 'sequence',
@@ -60,7 +58,6 @@ export function registerDemoAssets(fps: number): MediaAsset[] {
     frameCount: SHOT_WIDE.frameCount,
     width: 1280,
     height: 720,
-    thumbnail: makeThumbnail((c) => renderDioramaFrame(20, c, SHOT_WIDE)),
     builtIn: true,
   }
 
@@ -71,7 +68,6 @@ export function registerDemoAssets(fps: number): MediaAsset[] {
     frameCount: SHOT_IMPACT.frameCount,
     width: 1280,
     height: 720,
-    thumbnail: makeThumbnail((c) => renderDioramaFrame(6, c, SHOT_IMPACT)),
     builtIn: true,
   }
 
@@ -82,7 +78,6 @@ export function registerDemoAssets(fps: number): MediaAsset[] {
     frameCount: GREEN_FRAME_COUNT,
     width: 1280,
     height: 720,
-    thumbnail: makeThumbnail((c) => renderGreenScreenFrame(12, c)),
     builtIn: true,
   }
 
@@ -105,11 +100,66 @@ export function registerDemoAssets(fps: number): MediaAsset[] {
       height: 720,
       render: renderGreenScreenFrame,
     })
+    thumbnailStore.set(DEMO_WIDE_ID, demoThumbnail((c) => renderDioramaFrame(20, c, SHOT_WIDE)))
+    thumbnailStore.set(DEMO_IMPACT_ID, demoThumbnail((c) => renderDioramaFrame(6, c, SHOT_IMPACT)))
+    thumbnailStore.set(DEMO_GREEN_ID, demoThumbnail((c) => renderGreenScreenFrame(12, c)))
     registered = true
   }
 
-  void fps
   return [wide, impact, green]
+}
+
+/**
+ * Converts a provider-based demo sequence into editable FrameItems by rendering each
+ * frame to a real blob. This is how the demo footage becomes granularly editable
+ * (reorder, holds, delete) exactly like imported photographs.
+ */
+export async function materializeDemoAsset(assetId: string): Promise<MediaAsset | null> {
+  const count = assetRegistry.providerFrameCount(assetId)
+  if (count === 0) return null
+
+  const canvas = document.createElement('canvas')
+  const frames: FrameItem[] = []
+  let width = 0
+  let height = 0
+
+  for (let i = 0; i < count; i++) {
+    const frame = assetRegistry.getProviderFrame(assetId, i)
+    if (!frame) continue
+    width = frame.width as number
+    height = frame.height as number
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) continue
+    ctx.drawImage(frame, 0, 0)
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/png'),
+    )
+    if (!blob) continue
+
+    const blobId = uid('blob')
+    blobStore.put(blobId, blob)
+    thumbnailStore.set(blobId, makeThumbnail(canvas, width, height))
+    frames.push({ id: uid('frame'), blobId, hold: 1, enabled: true })
+  }
+
+  if (frames.length === 0) return null
+
+  const id = uid('asset')
+  const asset: MediaAsset = {
+    id,
+    kind: 'sequence',
+    name: 'Copia editable',
+    frames,
+    frameCount: frames.length,
+    width,
+    height,
+  }
+  const cover = thumbnailStore.get(frames[0].blobId)
+  if (cover) thumbnailStore.set(id, cover)
+  return asset
 }
 
 /**
@@ -121,6 +171,7 @@ export function registerDemoAssets(fps: number): MediaAsset[] {
 export function buildDemoProject(fps = 12): Project {
   const project = emptyProject('Batalla Stop Motion')
   project.fps = fps
+  project.assets = registerDemoAssets()
 
   const wideDuration = SHOT_WIDE.frameCount / fps // 4.0 s at 12 fps
   const hit = 27 / fps // 2.25 s — the frame the punch connects
@@ -135,7 +186,7 @@ export function buildDemoProject(fps = 12): Project {
       trackId: 'v1',
       start: 0,
       fps,
-      frameCount: SHOT_WIDE.frameCount,
+      ticks: SHOT_WIDE.frameCount,
       name: 'Escena 01 — Duelo',
     }),
     makeSequenceClip({
@@ -143,7 +194,7 @@ export function buildDemoProject(fps = 12): Project {
       trackId: 'v1',
       start: impactStart,
       fps,
-      frameCount: SHOT_IMPACT.frameCount,
+      ticks: SHOT_IMPACT.frameCount,
       name: 'Escena 02 — Impacto',
     }),
 

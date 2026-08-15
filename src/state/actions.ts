@@ -7,7 +7,7 @@
 
 import type { Clip, MediaAsset } from './types'
 import type { DragPayload } from './dragPayload'
-import { useStore, projectDuration } from './store'
+import { useStore, projectDuration, assetTicks } from './store'
 import {
   makeAudioClip,
   makeEffectClip,
@@ -16,7 +16,6 @@ import {
   makeTextClip,
   makeVideoClip,
 } from './factories'
-import { assetRegistry } from '../media/assetRegistry'
 import { SCENE_PRESETS } from '../presets/scenePresets'
 import { soundDuration } from '../audio/engine'
 import { transport } from './transport'
@@ -77,14 +76,13 @@ export function buildClipsFromAsset(
     return [makeImageClip({ assetId: asset.id, trackId, start, name: asset.name })]
   }
 
-  const frameCount = assetRegistry.frameCount(asset.id) || asset.frameCount
   return [
     makeSequenceClip({
       assetId: asset.id,
       trackId,
       start,
       fps,
-      frameCount,
+      ticks: assetTicks(asset),
       name: asset.name,
     }),
   ]
@@ -97,13 +95,13 @@ export function buildClipsFromAsset(
  */
 export function addPayload(payload: DragPayload, trackId?: string, time?: number) {
   const store = useStore.getState()
-  const { project, assets } = store
+  const { project } = store
   const at = time ?? transport.getTime()
 
   switch (payload.type) {
     case 'assets': {
       const selected = payload.assetIds
-        .map((id) => assets.find((a) => a.id === id))
+        .map((id) => project.assets.find((a) => a.id === id))
         .filter((a): a is MediaAsset => Boolean(a))
       if (selected.length === 0) return
 
@@ -168,8 +166,9 @@ export function addPayload(payload: DragPayload, trackId?: string, time?: number
 
 /** Adds every asset in the media bin selection to the timeline, in order. */
 export function addSelectedAssets() {
-  const { selectedAssetIds, assets } = useStore.getState()
-  const ids = selectedAssetIds.length > 0 ? selectedAssetIds : assets.slice(0, 1).map((a) => a.id)
+  const { selectedAssetIds, project } = useStore.getState()
+  const ids =
+    selectedAssetIds.length > 0 ? selectedAssetIds : project.assets.slice(0, 1).map((a) => a.id)
   if (ids.length === 0) return
   addPayload({ type: 'assets', assetIds: ids })
 }

@@ -10,7 +10,7 @@ import { getEffect } from '../effects/catalog'
 import { SOUNDS_BY_ID } from '../audio/library'
 import { TEXT_PRESETS_BY_ID } from '../text/presets'
 import { DEFAULT_CHROMA } from '../ai-tools/chromaKey'
-import { sequenceDuration } from '../core/time'
+import { ticksDuration } from '../core/time'
 
 export const DEFAULT_TRANSFORM: Transform = {
   x: 0,
@@ -25,7 +25,8 @@ export function makeSequenceClip(options: {
   trackId: string
   start: number
   fps: number
-  frameCount: number
+  /** Ticks (hold-expanded frames), not raw frame count. */
+  ticks: number
   name: string
   speed?: number
 }): Clip {
@@ -36,7 +37,8 @@ export function makeSequenceClip(options: {
     kind: 'sequence',
     name: options.name,
     start: options.start,
-    duration: sequenceDuration(options.frameCount, options.fps, speed),
+    duration: ticksDuration(options.ticks, options.fps, speed),
+    sourceTickOffset: 0,
     assetId: options.assetId,
     fps: options.fps,
     speed,
@@ -79,6 +81,7 @@ export function makeVideoClip(options: {
     name: options.name,
     start: options.start,
     duration: options.duration,
+    sourceStartSec: 0,
     assetId: options.assetId,
     speed: 1,
     transform: { ...DEFAULT_TRANSFORM },
@@ -93,16 +96,20 @@ export function makeEffectClip(
   overrides: Partial<Clip> = {},
 ): Clip {
   const def = getEffect(effectId)
+  const duration = overrides.duration ?? def?.defaultDuration ?? 1
   return {
     id: uid('clip'),
     trackId,
     kind: 'effect',
     name: def?.name ?? effectId,
     start,
-    duration: def?.defaultDuration ?? 1,
+    duration,
+    phaseOffsetSec: 0,
+    sourceDurationSec: duration,
     effectId,
     params: { ...(def?.defaults ?? { intensity: 0.6, size: 0.5, color: '#5b8cff', x: 0.5, y: 0.5 }) },
     ...overrides,
+    ...(overrides.duration !== undefined ? { sourceDurationSec: overrides.duration } : {}),
   }
 }
 
@@ -120,6 +127,7 @@ export function makeAudioClip(
     name: def?.name ?? soundId,
     start,
     duration: def?.duration ?? 1,
+    sourceStartSec: 0,
     soundId,
     volume: 1,
     fadeIn: 0,

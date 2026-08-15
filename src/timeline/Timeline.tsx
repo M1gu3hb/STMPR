@@ -7,6 +7,7 @@ import { addPayload } from '../state/actions'
 import { TimelineClip } from './TimelineClip'
 import { seekTo } from '../player/useEngine'
 import { snapTime, tickStep } from '../core/time'
+import { resizeClipRight, trimClipLeft } from '../state/clipOps'
 
 const HEADER_WIDTH = 168
 const RULER_HEIGHT = 28
@@ -46,7 +47,7 @@ function Ruler({ width, pps, duration }: { width: number; pps: number; duration:
 
 export function Timeline() {
   const project = useStore((s) => s.project)
-  const assets = useStore((s) => s.assets)
+  const assets = project.assets
   const pps = useStore((s) => s.pixelsPerSecond)
   const setPps = useStore((s) => s.setPixelsPerSecond)
   const selectedClipId = useStore((s) => s.selectedClipId)
@@ -65,10 +66,11 @@ export function Timeline() {
   const contentWidth = Math.max(900, (duration + 4) * pps)
 
   const dragRef = useRef<{
+    mode: 'move' | 'trim-left' | 'trim-right'
     clipId: string
     pointerX: number
-    originStart: number
-    originTrack: string
+    /** Snapshot of the clip when the drag began — trims recompute from it. */
+    origin: (typeof project.clips)[number]
     kind: 'video' | 'audio'
     moved: boolean
   } | null>(null)
@@ -86,7 +88,11 @@ export function Timeline() {
     [project.clips, pps],
   )
 
-  const onClipPointerDown = (event: React.PointerEvent, clipId: string) => {
+  const beginDrag = (
+    event: React.PointerEvent,
+    clipId: string,
+    mode: 'move' | 'trim-left' | 'trim-right',
+  ) => {
     const clip = project.clips.find((c) => c.id === clipId)
     if (!clip) return
     const track = project.tracks.find((t) => t.id === clip.trackId)
@@ -96,14 +102,20 @@ export function Timeline() {
     event.stopPropagation()
     ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
     dragRef.current = {
+      mode,
       clipId,
       pointerX: event.clientX,
-      originStart: clip.start,
-      originTrack: clip.trackId,
+      origin: { ...clip },
       kind: track?.kind ?? 'video',
       moved: false,
     }
   }
+
+  const onClipPointerDown = (event: React.PointerEvent, clipId: string) =>
+    beginDrag(event, clipId, 'move')
+
+  const onTrimPointerDown = (event: React.PointerEvent, clipId: string, edge: 'left' | 'right') =>
+    beginDrag(event, clipId, edge === 'left' ? 'trim-left' : 'trim-right')
 
   const onClipPointerMove = (event: React.PointerEvent) => {
     const drag = dragRef.current
@@ -119,7 +131,21 @@ export function Timeline() {
       drag.moved = true
     }
 
-    const rawStart = drag.originStart + dx / pps
+    if (drag.mode === 'trim-left') {
+      // Recompute from the drag-start snapshot so source offsets accumulate once.
+      const delta = snap(drag.origin.start + dx / pps, clip.id, 0) - drag.origin.start
+      updateClip(clip.id, trimClipLeft(drag.origin, delta))
+      return
+    }
+
+    if (drag.mode === 'trim-right') {
+      const rawEnd = drag.origin.start + drag.origin.duration + dx / pps
+      const end = snap(rawEnd, clip.id, 0)
+      updateClip(clip.id, resizeClipRight(drag.origin, end - drag.origin.start))
+      return
+    }
+
+    const rawStart = drag.origin.start + dx / pps
     const start = snap(rawStart, clip.id, clip.duration)
 
     // Retarget the track under the cursor, but only among compatible tracks.
@@ -351,6 +377,7 @@ export function Timeline() {
                         height={rowHeight(track.kind)}
                         selected={clip.id === selectedClipId}
                         onPointerDown={(e) => onClipPointerDown(e, clip.id)}
+                        onTrimPointerDown={(e, edge) => onTrimPointerDown(e, clip.id, edge)}
                       />
                     ))}
                 </div>

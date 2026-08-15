@@ -1,68 +1,195 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CheckCircle2, Download, Loader2, X } from 'lucide-react'
-import { useStore, projectDuration } from '../state/store'
+import { CheckCircle2, Download, FileImage, FileMusic, Loader2, X, Zap } from 'lucide-react'
+import { useStore, projectDuration, hasRenderableContent } from '../state/store'
 import { transport } from '../state/transport'
 import {
-  EXPORT_FPS,
-  RESOLUTIONS,
   detectFormat,
   downloadBlob,
   exportVideo,
   safeFilename,
   type ExportHandle,
-  type ExportQuality,
 } from './exporter'
+// The heavy backends (mediabunny, zip.js) load on demand so the editor's first
+// paint never pays for them.
+import type { WebCodecsProgress } from './webcodecsExporter'
+import type { PngSequenceHandle } from './pngExport'
+import { audioBufferToWav, renderAudioMix } from './audioMixdown'
 import { Segmented } from '../ui/primitives'
 
 type Phase = 'idle' | 'running' | 'done' | 'error'
 
+export const EXPORT_RESOLUTIONS = [
+  { id: '720p', label: '720p', width: 1280, height: 720, note: 'Rápido · redes' },
+  { id: '1080p', label: '1080p', width: 1920, height: 1080, note: 'Recomendado' },
+  { id: '4k', label: '4K', width: 3840, height: 2160, note: 'Más lento' },
+  { id: 'vertical', label: '9:16', width: 1080, height: 1920, note: 'Shorts · TikTok' },
+  { id: 'square', label: '1:1', width: 1080, height: 1080, note: 'Cuadrado' },
+] as const
+
+export const EXPORT_FPS_OPTIONS = [6, 8, 10, 12, 15, 24, 25, 30]
+
+type Quality = 'standard' | 'high' | 'maximum'
+
+/** ≥12 Mbps at 1080p standard, 16/25 for high/max; scaled by pixel count. */
+function bitrateFor(width: number, height: number, quality: Quality): number {
+  const base = { standard: 12_000_000, high: 16_000_000, maximum: 25_000_000 }[quality]
+  const scale = (width * height) / (1920 * 1080)
+  return Math.round(Math.min(80_000_000, Math.max(3_000_000, base * scale)))
+}
+
 export function ExportModal({ onClose }: { onClose: () => void }) {
   const project = useStore((s) => s.project)
+  const showToast = useStore((s) => s.showToast)
+
   const [resolution, setResolution] = useState<string>('1080p')
-  const [fps, setFps] = useState<number>(project.fps >= 24 ? 24 : 24)
-  const [quality, setQuality] = useState<ExportQuality>('high')
+  const [fps, setFps] = useState<number>(24)
+  const [quality, setQuality] = useState<Quality>('high')
   const [phase, setPhase] = useState<Phase>('idle')
   const [progress, setProgress] = useState(0)
+  const [phaseLabel, setPhaseLabel] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const handleRef = useRef<ExportHandle | null>(null)
+  const [resultNote, setResultNote] = useState('')
+  const [fastBackend, setFastBackend] = useState<boolean | null>(null)
+  const cancelRef = useRef<(() => void) | null>(null)
 
-  const format = useMemo(() => detectFormat(), [])
+  const recorderFormat = useMemo(() => detectFormat(), [])
   const duration = projectDuration(project)
-  const preset = RESOLUTIONS.find((r) => r.id === resolution) ?? RESOLUTIONS[1]
+  const exportable = hasRenderableContent(project)
+  const preset = EXPORT_RESOLUTIONS.find((r) => r.id === resolution) ?? EXPORT_RESOLUTIONS[1]
 
-  // Cancel a running export if the modal is torn down.
-  useEffect(() => () => handleRef.current?.cancel(), [])
+  useEffect(() => {
+    let alive = true
+    void import('./webcodecsExporter')
+      .then((m) => m.webCodecsAvailable())
+      .then((plan) => {
+        if (alive) setFastBackend(plan !== null)
+      })
+      .catch(() => {
+        if (alive) setFastBackend(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
 
-  const start = async () => {
-    if (!format) return
+  useEffect(() => () => cancelRef.current?.(), [])
+
+  const finish = (blob: Blob, filename: string, note: string) => {
+    downloadBlob(blob, filename)
+    setResultNote(note)
+    setPhase('done')
+  }
+
+  const fail = (err: unknown) => {
+    setError(err instanceof Error ? err.message : 'La exportación falló.')
+    setPhase('error')
+  }
+
+  const startVideo = async () => {
     setPhase('running')
     setProgress(0)
     setError(null)
-    // Playback and export would fight over the audio graph.
     transport.setPlaying(false)
-    transport.setTime(0)
 
-    const handle = exportVideo(
-      project,
-      { width: preset.width, height: preset.height, fps, quality },
-      setProgress,
-    )
-    handleRef.current = handle
+    const filenameBase = safeFilename(project.name)
+    const bitrate = bitrateFor(preset.width, preset.height, quality)
 
     try {
+      if (fastBackend) {
+        const { exportWithWebCodecs } = await import('./webcodecsExporter')
+        const handle = exportWithWebCodecs(
+          project,
+          { width: preset.width, height: preset.height, fps, bitrate, includeAudio: true },
+          (p: WebCodecsProgress) => {
+            setProgress(p.progress)
+            setPhaseLabel(p.phase)
+          },
+        )
+        cancelRef.current = handle.cancel
+        const result = await handle.promise
+        finish(
+          result.blob,
+          `${filenameBase}.${result.extension}`,
+          `${result.validated.width}×${result.validated.height} · ${result.validated.duration.toFixed(1)}s · ${result.validated.hasAudio ? 'con audio' : 'sin audio'} · contenedor verificado`,
+        )
+        return
+      }
+
+      // Fallback: real-time MediaRecorder (kept from the demo, still honest).
+      if (!recorderFormat) {
+        throw new Error(
+          'Este navegador no permite grabar vídeo (ni WebCodecs ni MediaRecorder). Prueba con Chrome, Edge o Safari recientes.',
+        )
+      }
+      transport.setTime(0)
+      setPhaseLabel('grabando en tiempo real')
+      const handle: ExportHandle = exportVideo(
+        project,
+        {
+          width: preset.width,
+          height: preset.height,
+          fps,
+          quality: quality === 'standard' ? 'normal' : 'high',
+        },
+        setProgress,
+      )
+      cancelRef.current = handle.cancel
       const result = await handle.promise
-      downloadBlob(result.blob, `${safeFilename(project.name)}.${result.extension}`)
-      setPhase('done')
+      finish(result.blob, `${filenameBase}.${result.extension}`, 'Grabado en tiempo real')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'La exportación falló.')
-      setPhase('error')
+      fail(err)
     } finally {
-      handleRef.current = null
+      cancelRef.current = null
+    }
+  }
+
+  const startFramePng = async () => {
+    try {
+      const { exportFramePng } = await import('./pngExport')
+      const blob = await exportFramePng(project, transport.getTime())
+      if (!blob) throw new Error('No se pudo renderizar el frame.')
+      downloadBlob(blob, `${safeFilename(project.name)}-frame.png`)
+      showToast('Frame actual exportado como PNG.')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'No se pudo exportar el frame.')
+    }
+  }
+
+  const startPngSequence = async () => {
+    setPhase('running')
+    setPhaseLabel('secuencia PNG')
+    setError(null)
+    try {
+      const { exportPngSequence } = await import('./pngExport')
+      const handle: PngSequenceHandle = exportPngSequence(project, project.fps, (done, total) =>
+        setProgress(done / total),
+      )
+      cancelRef.current = handle.cancel
+      const blob = await handle.promise
+      finish(blob, `${safeFilename(project.name)}-frames.zip`, 'Secuencia PNG numerada')
+    } catch (err) {
+      fail(err)
+    } finally {
+      cancelRef.current = null
+    }
+  }
+
+  const startWav = async () => {
+    setPhase('running')
+    setPhaseLabel('mezclando audio')
+    setProgress(0.4)
+    setError(null)
+    try {
+      const mix = await renderAudioMix(project, duration)
+      if (!mix) throw new Error('El proyecto no tiene clips de audio que mezclar.')
+      finish(audioBufferToWav(mix), `${safeFilename(project.name)}.wav`, 'Mezcla máster WAV 16-bit')
+    } catch (err) {
+      fail(err)
     }
   }
 
   const close = () => {
-    handleRef.current?.cancel()
+    cancelRef.current?.()
     onClose()
   }
 
@@ -76,7 +203,7 @@ export function ExportModal({ onClose }: { onClose: () => void }) {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-line-soft px-5 py-3.5">
-          <h2 className="text-sm font-semibold text-ink">Exportar vídeo</h2>
+          <h2 className="text-sm font-semibold text-ink">Exportar</h2>
           <button
             type="button"
             onClick={close}
@@ -93,22 +220,20 @@ export function ExportModal({ onClose }: { onClose: () => void }) {
             {phase === 'running' ? (
               <>
                 <Loader2 size={30} className="mx-auto animate-spin text-accent-soft" />
-                <p className="mt-3.5 text-sm font-medium text-ink">Grabando tu película…</p>
-                <p className="mt-1 text-[11.5px] text-ink-faint">
-                  La grabación ocurre en tiempo real: unos {Math.ceil(duration)} segundos.
-                </p>
+                <p className="mt-3.5 text-sm font-medium capitalize text-ink">{phaseLabel || 'Exportando…'}</p>
                 <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-panel-3">
                   <div
                     className="h-full rounded-full bg-gradient-to-r from-accent to-accent-2 transition-[width] duration-150"
                     style={{ width: `${progress * 100}%` }}
                   />
                 </div>
-                <p className="mt-2 font-mono text-[11px] text-ink-faint">
-                  {Math.round(progress * 100)}%
-                </p>
+                <p className="mt-2 font-mono text-[11px] text-ink-faint">{Math.round(progress * 100)}%</p>
                 <button
                   type="button"
-                  onClick={close}
+                  onClick={() => {
+                    cancelRef.current?.()
+                    setPhase('idle')
+                  }}
                   className="mt-5 rounded-lg border border-line px-4 py-1.5 text-xs text-ink-dim transition hover:text-ink"
                 >
                   Cancelar
@@ -118,9 +243,7 @@ export function ExportModal({ onClose }: { onClose: () => void }) {
               <>
                 <CheckCircle2 size={30} className="mx-auto text-emerald-400" />
                 <p className="mt-3.5 text-sm font-medium text-ink">Exportación completada</p>
-                <p className="mt-1 text-[11.5px] text-ink-faint">
-                  El archivo se ha descargado en tu equipo.
-                </p>
+                <p className="mt-1 text-[11.5px] text-ink-faint">{resultNote}</p>
                 <button
                   type="button"
                   onClick={close}
@@ -134,10 +257,17 @@ export function ExportModal({ onClose }: { onClose: () => void }) {
         ) : (
           <>
             <div className="flex flex-col gap-4 px-5 py-4">
+              {!exportable && (
+                <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-[11.5px] leading-relaxed text-amber-300">
+                  El proyecto no tiene contenido visual todavía. Añade fotos, video o texto a la
+                  línea de tiempo para poder exportar.
+                </p>
+              )}
+
               <div>
                 <p className="mb-2 text-xs text-ink-dim">Resolución</p>
-                <div className="grid grid-cols-3 gap-2">
-                  {RESOLUTIONS.map((r) => {
+                <div className="grid grid-cols-5 gap-1.5">
+                  {EXPORT_RESOLUTIONS.map((r) => {
                     const active = r.id === resolution
                     return (
                       <button
@@ -145,16 +275,14 @@ export function ExportModal({ onClose }: { onClose: () => void }) {
                         type="button"
                         onClick={() => setResolution(r.id)}
                         className={[
-                          'rounded-lg border px-2 py-2.5 text-center transition',
+                          'rounded-lg border px-1 py-2 text-center transition',
                           active
                             ? 'border-accent bg-accent/12 text-ink'
                             : 'border-line-soft bg-panel-2 text-ink-dim hover:border-line hover:text-ink',
                         ].join(' ')}
                       >
-                        <span className="block text-sm font-semibold">{r.label}</span>
-                        <span className="mt-0.5 block text-[9.5px] leading-tight text-ink-faint">
-                          {r.note}
-                        </span>
+                        <span className="block text-xs font-semibold">{r.label}</span>
+                        <span className="mt-0.5 block text-[8.5px] leading-tight text-ink-faint">{r.note}</span>
                       </button>
                     )
                   })}
@@ -167,7 +295,7 @@ export function ExportModal({ onClose }: { onClose: () => void }) {
                   size="sm"
                   value={fps}
                   onChange={setFps}
-                  options={EXPORT_FPS.map((f) => ({ value: f, label: String(f) }))}
+                  options={EXPORT_FPS_OPTIONS.map((f) => ({ value: f, label: String(f) }))}
                 />
               </div>
 
@@ -178,58 +306,91 @@ export function ExportModal({ onClose }: { onClose: () => void }) {
                   value={quality}
                   onChange={setQuality}
                   options={[
-                    { value: 'normal', label: 'Normal' },
-                    { value: 'high', label: 'Alta' },
+                    { value: 'standard', label: 'Standard' },
+                    { value: 'high', label: 'High' },
+                    { value: 'maximum', label: 'Maximum' },
                   ]}
                 />
               </div>
 
-              <div className="rounded-lg bg-panel-2 px-3 py-2.5">
-                <div className="flex items-center justify-between text-[11.5px]">
-                  <span className="text-ink-faint">Formato</span>
-                  <span className="font-mono text-ink-dim">
-                    {format ? (format.isMp4 ? 'MP4 (H.264)' : 'WebM (VP9)') : 'No disponible'}
+              <div className="rounded-lg bg-panel-2 px-3 py-2.5 text-[11.5px]">
+                <div className="flex items-center justify-between">
+                  <span className="text-ink-faint">Motor</span>
+                  <span className="flex items-center gap-1 font-mono text-ink-dim">
+                    {fastBackend === null ? (
+                      'detectando…'
+                    ) : fastBackend ? (
+                      <>
+                        <Zap size={11} className="text-emerald-400" /> WebCodecs (rápido)
+                      </>
+                    ) : (
+                      'MediaRecorder (tiempo real)'
+                    )}
                   </span>
                 </div>
-                <div className="mt-1 flex items-center justify-between text-[11.5px]">
+                <div className="mt-1 flex items-center justify-between">
                   <span className="text-ink-faint">Duración</span>
                   <span className="font-mono text-ink-dim">{duration.toFixed(1)}s</span>
                 </div>
-                {format && !format.isMp4 && (
-                  <p className="mt-2 text-[10.5px] leading-relaxed text-ink-faint">
-                    Este navegador graba en WebM. Se abre en cualquier reproductor moderno y se
-                    importa sin problema en cualquier editor. Chrome y Edge recientes graban MP4
-                    directamente.
-                  </p>
-                )}
+                <div className="mt-1 flex items-center justify-between">
+                  <span className="text-ink-faint">Bitrate</span>
+                  <span className="font-mono text-ink-dim">
+                    {(bitrateFor(preset.width, preset.height, quality) / 1_000_000).toFixed(0)} Mbps
+                  </span>
+                </div>
+                <div className="mt-1 flex items-center justify-between">
+                  <span className="text-ink-faint">Tamaño estimado</span>
+                  <span className="font-mono text-ink-dim">
+                    {(
+                      (bitrateFor(preset.width, preset.height, quality) * duration) /
+                      8 /
+                      1024 /
+                      1024
+                    ).toFixed(0)}{' '}
+                    MB aprox.
+                  </span>
+                </div>
               </div>
 
               {error && (
-                <p className="rounded-lg bg-red-500/10 px-3 py-2 text-[11.5px] text-red-300">
-                  {error}
-                </p>
-              )}
-              {!format && (
-                <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-[11.5px] text-amber-300">
-                  Este navegador no permite grabar vídeo desde la web. Prueba con Chrome, Edge o
-                  Safari recientes.
-                </p>
+                <p className="rounded-lg bg-red-500/10 px-3 py-2 text-[11.5px] text-red-300">{error}</p>
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-line-soft px-5 py-3.5">
+            <div className="flex items-center gap-2 border-t border-line-soft px-5 py-3.5">
               <button
                 type="button"
-                onClick={close}
-                className="rounded-lg px-3.5 py-2 text-xs text-ink-dim transition hover:text-ink"
+                onClick={() => void startFramePng()}
+                disabled={!exportable}
+                title="Exporta el frame bajo el playhead como PNG"
+                className="flex items-center gap-1.5 rounded-lg bg-panel-3 px-2.5 py-2 text-[11px] text-ink-dim transition hover:text-ink disabled:opacity-40"
               >
-                Cancelar
+                <FileImage size={12} /> PNG
               </button>
               <button
                 type="button"
-                onClick={start}
-                disabled={!format}
-                className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-accent to-accent-2 px-4 py-2 text-xs font-semibold text-white shadow-[0_3px_16px_-4px_rgba(99,102,241,0.9)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
+                onClick={() => void startPngSequence()}
+                disabled={!exportable}
+                title="Todos los frames como PNG numerados en un zip"
+                className="flex items-center gap-1.5 rounded-lg bg-panel-3 px-2.5 py-2 text-[11px] text-ink-dim transition hover:text-ink disabled:opacity-40"
+              >
+                <FileImage size={12} /> Secuencia
+              </button>
+              <button
+                type="button"
+                onClick={() => void startWav()}
+                disabled={duration <= 0}
+                title="Mezcla de audio máster como WAV"
+                className="flex items-center gap-1.5 rounded-lg bg-panel-3 px-2.5 py-2 text-[11px] text-ink-dim transition hover:text-ink disabled:opacity-40"
+              >
+                <FileMusic size={12} /> WAV
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void startVideo()}
+                disabled={!exportable || (fastBackend === false && !recorderFormat)}
+                className="ml-auto flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-accent to-accent-2 px-4 py-2 text-xs font-semibold text-white shadow-[0_3px_16px_-4px_rgba(99,102,241,0.9)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <Download size={14} /> Exportar vídeo
               </button>

@@ -1,7 +1,13 @@
 import { create } from 'zustand'
-import type { Clip, MediaAsset, Project, SidebarSection, Track } from './types'
+import type { Clip, FrameItem, MediaAsset, Project, SidebarSection, Track } from './types'
+import { PROJECT_SCHEMA_VERSION } from './types'
 import { assetRegistry } from '../media/assetRegistry'
-import { sequenceDuration } from '../core/time'
+import {
+  frameIndexAt,
+  splitSourceOffsets,
+  ticksDuration,
+  totalTicks,
+} from '../core/time'
 
 const HISTORY_LIMIT = 60
 
@@ -19,28 +25,61 @@ export const DEFAULT_TRACKS: Track[] = [
  */
 export const VIDEO_TRACK_ORDER = ['v1', 'v2', 'v3']
 
+let counter = 0
+export function uid(prefix = 'id'): string {
+  counter += 1
+  return `${prefix}_${counter.toString(36)}_${Math.random().toString(36).slice(2, 9)}`
+}
+
 export function emptyProject(name = 'Proyecto sin título'): Project {
+  const now = Date.now()
   return {
+    id: uid('proj'),
+    schemaVersion: PROJECT_SCHEMA_VERSION,
     name,
     width: 1280,
     height: 720,
     fps: 12,
     tracks: DEFAULT_TRACKS.map((t) => ({ ...t })),
     clips: [],
+    assets: [],
+    createdAt: now,
+    modifiedAt: now,
   }
+}
+
+/**
+ * Ticks (hold-expanded frames) of a sequence asset — frames[] assets honour holds
+ * and disabled frames; built-in provider assets count their rendered frames.
+ */
+export function assetTicks(asset: MediaAsset | undefined): number {
+  if (!asset) return 0
+  if (asset.frames) return totalTicks(asset.frames)
+  if (assetRegistry.hasProvider(asset.id)) return assetRegistry.providerFrameCount(asset.id)
+  return asset.frameCount
+}
+
+export function findAsset(project: Project, assetId: string | undefined): MediaAsset | undefined {
+  return assetId ? project.assets.find((a) => a.id === assetId) : undefined
 }
 
 interface StoreState {
   project: Project
-  assets: MediaAsset[]
   section: SidebarSection
   selectedClipId: string | null
   selectedAssetIds: string[]
+  /** Frame-strip selection (frame item ids) for the granular editor. */
+  selectedFrameIds: string[]
+  /** Asset whose frames the strip is showing, or null for auto (selected clip). */
+  frameEditorAssetId: string | null
   /** Horizontal timeline zoom, in pixels per second. */
   pixelsPerSecond: number
   past: Project[]
   future: Project[]
   toast: string | null
+  /** Capture studio modal visibility (UI state, not project state). */
+  captureOpen: boolean
+  setCaptureOpen: (open: boolean) => void
 
   // history
   pushHistory: () => void
@@ -51,6 +90,7 @@ interface StoreState {
   setSection: (section: SidebarSection) => void
   setProjectFps: (fps: number) => void
   renameProject: (name: string) => void
+  loadProject: (project: Project) => void
   newProject: () => void
   setPixelsPerSecond: (pps: number) => void
   showToast: (message: string | null) => void
@@ -66,20 +106,29 @@ interface StoreState {
   // assets
   addAssets: (assets: MediaAsset[]) => void
   removeAsset: (id: string) => void
+  updateAsset: (id: string, patch: Partial<MediaAsset>) => void
   toggleAssetSelection: (id: string, additive: boolean) => void
   clearAssetSelection: () => void
+
+  // frame items (granular editor)
+  setFrameEditorAsset: (assetId: string | null) => void
+  selectFrames: (ids: string[]) => void
+  updateFrames: (assetId: string, updater: (frames: FrameItem[]) => FrameItem[]) => void
 }
 
 export const useStore = create<StoreState>((set, get) => ({
   project: emptyProject(),
-  assets: [],
   section: 'media',
   selectedClipId: null,
   selectedAssetIds: [],
+  selectedFrameIds: [],
+  frameEditorAssetId: null,
   pixelsPerSecond: 90,
   past: [],
   future: [],
   toast: null,
+  captureOpen: false,
+  setCaptureOpen: (open) => set({ captureOpen: open }),
 
   pushHistory: () =>
     set((s) => ({
@@ -118,27 +167,41 @@ export const useStore = create<StoreState>((set, get) => ({
   setProjectFps: (fps) => {
     get().pushHistory()
     set((s) => ({
-      project: {
+      project: touch({
         ...s.project,
         fps,
         // Retiming stop-motion sequences is the whole point of the FPS control:
-        // the same frames now occupy a different span of time.
-        clips: s.project.clips.map((c) =>
-          c.kind === 'sequence' && c.assetId
-            ? retimeSequence(c, fps, assetRegistry.getFrames(c.assetId)?.length ?? 0)
-            : c,
-        ),
-      },
+        // the same ticks now occupy a different span of time.
+        clips: s.project.clips.map((c) => {
+          if (c.kind !== 'sequence' || !c.assetId) return c
+          const ticks = assetTicks(findAsset(s.project, c.assetId))
+          return retimeSequence(c, fps, ticks)
+        }),
+      }),
     }))
   },
 
-  renameProject: (name) => set((s) => ({ project: { ...s.project, name } })),
+  renameProject: (name) => set((s) => ({ project: touch({ ...s.project, name }) })),
+
+  loadProject: (project) =>
+    set({
+      project,
+      past: [],
+      future: [],
+      selectedClipId: null,
+      selectedAssetIds: [],
+      selectedFrameIds: [],
+      frameEditorAssetId: null,
+    }),
 
   newProject: () => {
     get().pushHistory()
     set((s) => ({
       project: { ...emptyProject('Proyecto sin título'), fps: s.project.fps },
       selectedClipId: null,
+      selectedAssetIds: [],
+      selectedFrameIds: [],
+      frameEditorAssetId: null,
     }))
   },
 
@@ -148,27 +211,27 @@ export const useStore = create<StoreState>((set, get) => ({
 
   addClip: (clip) => {
     get().pushHistory()
-    set((s) => ({ project: { ...s.project, clips: [...s.project.clips, clip] } }))
+    set((s) => ({ project: touch({ ...s.project, clips: [...s.project.clips, clip] }) }))
   },
 
   addClips: (clips) => {
     if (clips.length === 0) return
     get().pushHistory()
-    set((s) => ({ project: { ...s.project, clips: [...s.project.clips, ...clips] } }))
+    set((s) => ({ project: touch({ ...s.project, clips: [...s.project.clips, ...clips] }) }))
   },
 
   updateClip: (id, patch) =>
     set((s) => ({
-      project: {
+      project: touch({
         ...s.project,
         clips: s.project.clips.map((c) => (c.id === id ? { ...c, ...patch } : c)),
-      },
+      }),
     })),
 
   removeClip: (id) => {
     get().pushHistory()
     set((s) => ({
-      project: { ...s.project, clips: s.project.clips.filter((c) => c.id !== id) },
+      project: touch({ ...s.project, clips: s.project.clips.filter((c) => c.id !== id) }),
       selectedClipId: s.selectedClipId === id ? null : s.selectedClipId,
     }))
   },
@@ -183,33 +246,63 @@ export const useStore = create<StoreState>((set, get) => ({
     get().pushHistory()
     const leftDuration = time - clip.start
     const left: Clip = { ...clip, duration: leftDuration }
+    // The right half continues from where the left half stops — real source
+    // offsets per clip kind, not a restart (see splitSourceOffsets).
     const right: Clip = {
       ...clip,
+      ...splitSourceOffsets(clip, leftDuration),
       id: uid('clip'),
       start: time,
       duration: clip.duration - leftDuration,
       name: `${clip.name} (2)`,
     }
+    if (clip.kind === 'effect') {
+      const total = clip.sourceDurationSec ?? clip.duration + (clip.phaseOffsetSec ?? 0)
+      left.sourceDurationSec = total
+      right.sourceDurationSec = total
+    }
+    // Fades belong to the outer edges of the original clip, not to the cut.
+    if (clip.kind === 'audio') {
+      left.fadeOut = 0
+      right.fadeIn = 0
+    }
     set((s) => ({
-      project: {
+      project: touch({
         ...s.project,
         clips: s.project.clips.flatMap((c) => (c.id === clip.id ? [left, right] : [c])),
-      },
+      }),
       selectedClipId: left.id,
     }))
   },
 
   selectClip: (id) => set({ selectedClipId: id }),
 
-  addAssets: (assets) => set((s) => ({ assets: [...s.assets, ...assets] })),
+  addAssets: (assets) =>
+    set((s) => ({
+      project: touch({ ...s.project, assets: [...s.project.assets, ...assets] }),
+    })),
 
   removeAsset: (id) => {
     assetRegistry.dispose(id)
+    get().pushHistory()
     set((s) => ({
-      assets: s.assets.filter((a) => a.id !== id),
+      project: touch({
+        ...s.project,
+        assets: s.project.assets.filter((a) => a.id !== id),
+        // Clips pointing at a removed asset would render nothing forever.
+        clips: s.project.clips.filter((c) => c.assetId !== id),
+      }),
       selectedAssetIds: s.selectedAssetIds.filter((a) => a !== id),
     }))
   },
+
+  updateAsset: (id, patch) =>
+    set((s) => ({
+      project: touch({
+        ...s.project,
+        assets: s.project.assets.map((a) => (a.id === id ? { ...a, ...patch } : a)),
+      }),
+    })),
 
   toggleAssetSelection: (id, additive) =>
     set((s) => {
@@ -222,27 +315,79 @@ export const useStore = create<StoreState>((set, get) => ({
     }),
 
   clearAssetSelection: () => set({ selectedAssetIds: [] }),
+
+  setFrameEditorAsset: (assetId) =>
+    set({ frameEditorAssetId: assetId, selectedFrameIds: [] }),
+
+  selectFrames: (ids) => set({ selectedFrameIds: ids }),
+
+  /**
+   * Applies a frame-list edit to a sequence asset, then re-times every clip that
+   * uses it so timeline duration always matches the panel ("los cambios deben
+   * reflejar inmediatamente la duración").
+   */
+  updateFrames: (assetId, updater) => {
+    get().pushHistory()
+    set((s) => {
+      const asset = s.project.assets.find((a) => a.id === assetId)
+      if (!asset?.frames) return s
+      const frames = updater(asset.frames)
+      const nextAsset = { ...asset, frames, frameCount: frames.length }
+      const ticks = totalTicks(frames)
+      return {
+        project: touch({
+          ...s.project,
+          assets: s.project.assets.map((a) => (a.id === assetId ? nextAsset : a)),
+          clips: s.project.clips.map((c) =>
+            c.kind === 'sequence' && c.assetId === assetId
+              ? retimeSequence(c, c.fps ?? s.project.fps, ticks)
+              : c,
+          ),
+        }),
+        selectedFrameIds: s.selectedFrameIds.filter((id) => frames.some((f) => f.id === id)),
+      }
+    })
+  },
 }))
 
-function retimeSequence(clip: Clip, fps: number, frameCount: number): Clip {
-  if (frameCount <= 0) return clip
-  return { ...clip, fps, duration: sequenceDuration(frameCount, fps, clip.speed ?? 1) }
+function touch(project: Project): Project {
+  return { ...project, modifiedAt: Date.now() }
 }
 
-let counter = 0
-export function uid(prefix = 'id'): string {
-  counter += 1
-  return `${prefix}_${counter.toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+function retimeSequence(clip: Clip, fps: number, ticks: number): Clip {
+  if (ticks <= 0) return { ...clip, fps, duration: 0 }
+  const offset = Math.max(0, Math.floor(clip.sourceTickOffset ?? 0))
+  const remaining = Math.max(0, ticks - offset)
+  return { ...clip, fps, duration: ticksDuration(remaining, fps, clip.speed ?? 1) }
 }
 
-/** Project length in seconds — the end of the last clip, with a sane floor. */
+/**
+ * Project length in seconds — the end of the last clip. An empty project has
+ * duration zero (never a phantom five seconds that exports black frames).
+ */
 export function projectDuration(project: Project): number {
-  const end = project.clips.reduce((max, c) => Math.max(max, c.start + c.duration), 0)
-  return Math.max(end, 5)
+  return project.clips.reduce((max, c) => Math.max(max, c.start + c.duration), 0)
+}
+
+/** True when at least one clip would draw pixels — the gate for exporting video. */
+export function hasRenderableContent(project: Project): boolean {
+  return project.clips.some(
+    (c) =>
+      (c.kind === 'sequence' || c.kind === 'image' || c.kind === 'video' || c.kind === 'text') &&
+      c.duration > 0.01,
+  )
 }
 
 export function clipsAt(project: Project, trackId: string, time: number): Clip[] {
   return project.clips.filter(
     (c) => c.trackId === trackId && time >= c.start && time < c.start + c.duration,
+  )
+}
+
+/** Local-time → source tick for a sequence clip (holds + offset + speed aware). */
+export function clipSourceTick(clip: Clip, localTime: number): number {
+  return (
+    frameIndexAt(localTime, clip.fps ?? 12, clip.speed ?? 1) +
+    Math.max(0, Math.floor(clip.sourceTickOffset ?? 0))
   )
 }

@@ -1,6 +1,18 @@
-import { Download, FilePlus2, Redo2, Save, Undo2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import {
+  Check,
+  CloudAlert,
+  Download,
+  FilePlus2,
+  FolderOpen,
+  Loader2,
+  Redo2,
+  Save,
+  Undo2,
+} from 'lucide-react'
 import { useStore } from '../state/store'
-import { saveProject } from '../state/persistence'
+import { flushSave, useSaveStatus } from '../persistence/projectRepository'
+import { storageUsage, type StorageUsage } from '../persistence/database'
 
 function Action({
   icon,
@@ -29,7 +41,63 @@ function Action({
   )
 }
 
-export function TopBar({ onExport }: { onExport: () => void }) {
+/** Truthful save state: only says "Guardado" after the transaction committed. */
+function SaveIndicator() {
+  const status = useSaveStatus()
+  if (status === 'idle') return null
+  const map = {
+    saving: { icon: <Loader2 size={11} className="animate-spin" />, text: 'Guardando…', cls: 'text-ink-faint' },
+    saved: { icon: <Check size={11} />, text: 'Guardado', cls: 'text-emerald-400/90' },
+    error: { icon: <CloudAlert size={11} />, text: 'Error al guardar', cls: 'text-red-400' },
+  } as const
+  const m = map[status]
+  return (
+    <span className={`flex items-center gap-1 text-[10.5px] ${m.cls}`} title="Guardado local (IndexedDB)">
+      {m.icon} {m.text}
+    </span>
+  )
+}
+
+function StorageBadge() {
+  const [usage, setUsage] = useState<StorageUsage | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    const refresh = () => {
+      void storageUsage().then((u) => {
+        if (!cancelled) setUsage(u)
+      })
+    }
+    refresh()
+    const id = setInterval(refresh, 30_000)
+    return () => {
+      cancelled = true
+      clearInterval(id)
+    }
+  }, [])
+
+  if (!usage || usage.ratio === null) return null
+  const pct = Math.round(usage.ratio * 100)
+  const mb = Math.round(usage.usedBytes / (1024 * 1024))
+  const warn = usage.ratio > 0.75
+  return (
+    <span
+      className={`hidden font-mono text-[10px] xl:inline ${warn ? 'text-amber-300' : 'text-ink-faint'}`}
+      title={`Almacenamiento local usado: ${mb} MB (${pct}% de la cuota del navegador)`}
+    >
+      {warn ? '⚠ ' : ''}
+      {mb} MB
+    </span>
+  )
+}
+
+export function TopBar({
+  onExport,
+  onOpenProjects,
+}: {
+  onExport: () => void
+  onOpenProjects: () => void
+}) {
   const project = useStore((s) => s.project)
   const undo = useStore((s) => s.undo)
   const redo = useStore((s) => s.redo)
@@ -63,13 +131,15 @@ export function TopBar({ onExport }: { onExport: () => void }) {
             showToast('Proyecto nuevo creado')
           }}
         />
+        <Action icon={<FolderOpen size={14} />} label="Proyectos" onClick={onOpenProjects} />
         <Action
           icon={<Save size={14} />}
           label="Guardar"
-          title="Guardar en este navegador"
+          title="Guardar ahora (también se guarda solo)"
           onClick={() => {
-            const ok = saveProject(project)
-            showToast(ok ? 'Proyecto guardado en este navegador' : 'No se pudo guardar el proyecto')
+            void flushSave(useStore.getState().project).then((ok) => {
+              showToast(ok ? 'Proyecto guardado en este navegador' : 'No se pudo guardar el proyecto')
+            })
           }}
         />
         <Action
@@ -89,6 +159,8 @@ export function TopBar({ onExport }: { onExport: () => void }) {
       </nav>
 
       <div className="ml-auto flex items-center gap-3">
+        <SaveIndicator />
+        <StorageBadge />
         <div className="hidden items-center gap-2 rounded-lg border border-line-soft bg-panel-2 px-2.5 py-1.5 sm:flex">
           <span className="text-[10px] uppercase tracking-wide text-ink-faint">Proyecto</span>
           <span className="max-w-[190px] truncate text-xs font-medium text-ink">{project.name}</span>

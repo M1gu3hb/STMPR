@@ -1,20 +1,194 @@
 /**
  * Runtime store for decoded media, kept deliberately outside React state.
  *
- * Images are held as ImageBitmap (or canvas, for procedurally drawn demo frames)
- * so drawImage stays cheap. Object URLs created for imported files are tracked so
- * they can be revoked on disposal — importing many files during a long session
- * otherwise leaks memory.
+ * Three layers:
+ *  - `blobStore` — original Blobs by id, in memory. Persistence (Dexie) mirrors them
+ *    and installs a resolver so blobs evicted from memory can be reloaded on demand.
+ *  - decoded-frame cache — ImageBitmaps by blobId under a byte budget (not a count:
+ *    a 1920×1080 bitmap costs ~8 MiB, so counting entries lies about memory). Least
+ *    recently used entries are evicted and closed.
+ *  - providers/video/audio — procedural demo sequences, <video> elements, AudioBuffers.
+ *
+ * Decoding is asynchronous; `getDecoded` is the sync fast path used by the compositor
+ * and kicks off a decode when it misses, while `ensureDecoded` is the awaitable path
+ * used by export and prefetch. Decode listeners let the preview repaint on arrival.
  */
 
 export type DrawableFrame = ImageBitmap | HTMLCanvasElement | HTMLImageElement
 
+/** Cap decode size — previews and 1080p exports never need 4000px camera originals. */
+const MAX_DECODE_DIMENSION = 2048
+
+/** Decoded-frame budget in bytes (~24 full-HD frames). */
+let decodeBudget = 192 * 1024 * 1024
+
+// ------------------------------------------------------------------ blobs
+
+const blobs = new Map<string, Blob>()
+
+/** Installed by the persistence layer; loads a blob that is no longer in memory. */
+let blobResolver: ((blobId: string) => Promise<Blob | null>) | null = null
+
+export const blobStore = {
+  put(blobId: string, blob: Blob) {
+    blobs.set(blobId, blob)
+  },
+  get(blobId: string): Blob | undefined {
+    return blobs.get(blobId)
+  },
+  has(blobId: string): boolean {
+    return blobs.has(blobId)
+  },
+  delete(blobId: string) {
+    blobs.delete(blobId)
+  },
+  setResolver(resolver: (blobId: string) => Promise<Blob | null>) {
+    blobResolver = resolver
+  },
+  async resolve(blobId: string): Promise<Blob | null> {
+    const inMemory = blobs.get(blobId)
+    if (inMemory) return inMemory
+    if (!blobResolver) return null
+    const loaded = await blobResolver(blobId)
+    if (loaded) blobs.set(blobId, loaded)
+    return loaded
+  },
+}
+
+// ------------------------------------------------------------------ decoded frames
+
+interface DecodedEntry {
+  frame: ImageBitmap
+  bytes: number
+  /** Monotonic use counter — higher = more recently used. */
+  used: number
+}
+
+const decoded = new Map<string, DecodedEntry>()
+const pendingDecodes = new Map<string, Promise<DrawableFrame | null>>()
+let decodedBytes = 0
+let useCounter = 0
+
+type DecodeListener = () => void
+const decodeListeners = new Set<DecodeListener>()
+
+/** Subscribe to "a frame finished decoding" — the preview uses this to repaint. */
+export function onFrameDecoded(listener: DecodeListener): () => void {
+  decodeListeners.add(listener)
+  return () => {
+    decodeListeners.delete(listener)
+  }
+}
+
+function notifyDecoded() {
+  decodeListeners.forEach((l) => l())
+}
+
+function evictIfNeeded() {
+  if (decodedBytes <= decodeBudget) return
+  const entries = [...decoded.entries()].sort((a, b) => a[1].used - b[1].used)
+  for (const [blobId, entry] of entries) {
+    if (decodedBytes <= decodeBudget * 0.85) break
+    decoded.delete(blobId)
+    decodedBytes -= entry.bytes
+    entry.frame.close()
+  }
+}
+
+async function decodeBlob(blobId: string): Promise<DrawableFrame | null> {
+  const blob = await blobStore.resolve(blobId)
+  if (!blob) return null
+  try {
+    let bitmap = await createImageBitmap(blob)
+    const largest = Math.max(bitmap.width, bitmap.height)
+    if (largest > MAX_DECODE_DIMENSION) {
+      const scale = MAX_DECODE_DIMENSION / largest
+      const resized = await createImageBitmap(bitmap, {
+        resizeWidth: Math.round(bitmap.width * scale),
+        resizeHeight: Math.round(bitmap.height * scale),
+      })
+      bitmap.close()
+      bitmap = resized
+    }
+    const bytes = bitmap.width * bitmap.height * 4
+    const previous = decoded.get(blobId)
+    if (previous) {
+      decodedBytes -= previous.bytes
+      previous.frame.close()
+    }
+    decoded.set(blobId, { frame: bitmap, bytes, used: ++useCounter })
+    decodedBytes += bytes
+    evictIfNeeded()
+    return bitmap
+  } catch {
+    return null
+  }
+}
+
 /**
- * A sequence whose frames are drawn on demand instead of being held in memory.
- *
- * The built-in demo scene uses this: 48 frames at 1280x720 would cost ~180 MB as
- * decoded bitmaps, while rendering each frame costs a couple of milliseconds. A tiny
- * LRU of reusable canvases keeps playback smooth at a fixed, small memory cost.
+ * Awaitable decode — used by export ("prepare the exact frame, then compose") and by
+ * playhead prefetch. Concurrent callers share one in-flight decode.
+ */
+export function ensureDecoded(blobId: string): Promise<DrawableFrame | null> {
+  const hit = decoded.get(blobId)
+  if (hit) {
+    hit.used = ++useCounter
+    return Promise.resolve(hit.frame)
+  }
+  const pending = pendingDecodes.get(blobId)
+  if (pending) return pending
+
+  const task = decodeBlob(blobId).then((frame) => {
+    pendingDecodes.delete(blobId)
+    if (frame) notifyDecoded()
+    return frame
+  })
+  pendingDecodes.set(blobId, task)
+  return task
+}
+
+/**
+ * Sync lookup for the render path. A miss returns undefined immediately and starts
+ * the decode in the background; the decode listener repaints when it lands.
+ */
+export function getDecoded(blobId: string): DrawableFrame | undefined {
+  const hit = decoded.get(blobId)
+  if (hit) {
+    hit.used = ++useCounter
+    return hit.frame
+  }
+  if (!pendingDecodes.has(blobId)) void ensureDecoded(blobId)
+  return undefined
+}
+
+export function isDecoded(blobId: string): boolean {
+  return decoded.has(blobId)
+}
+
+/** Approximate decoded-cache usage, for the dev/status indicator. */
+export function decodeCacheStats(): { bytes: number; budget: number; entries: number } {
+  return { bytes: decodedBytes, budget: decodeBudget, entries: decoded.size }
+}
+
+export function setDecodeBudget(bytes: number) {
+  decodeBudget = Math.max(32 * 1024 * 1024, bytes)
+  evictIfNeeded()
+}
+
+export function dropDecoded(blobId: string) {
+  const entry = decoded.get(blobId)
+  if (!entry) return
+  decoded.delete(blobId)
+  decodedBytes -= entry.bytes
+  entry.frame.close()
+}
+
+// ------------------------------------------------------------------ providers / av
+
+/**
+ * A sequence whose frames are drawn on demand instead of being held in memory —
+ * the built-in demo scenes use this. A small pool of reusable canvases keeps
+ * playback smooth at a fixed memory cost.
  */
 export interface FrameProvider {
   frameCount: number
@@ -23,12 +197,10 @@ export interface FrameProvider {
   render: (index: number, target: HTMLCanvasElement) => void
 }
 
-const LRU_SIZE = 6
+const PROVIDER_LRU = 6
 
 interface RegistryEntry {
-  frames?: DrawableFrame[]
   provider?: FrameProvider
-  /** Rendered provider frames, most-recently-used last. */
   cache?: { index: number; canvas: HTMLCanvasElement }[]
   video?: HTMLVideoElement
   audio?: AudioBuffer
@@ -49,69 +221,52 @@ function entry(id: string): RegistryEntry {
 }
 
 export const assetRegistry = {
-  setFrames(id: string, frames: DrawableFrame[], objectUrls?: string[]) {
-    const e = entry(id)
-    e.frames = frames
-    if (objectUrls) e.objectUrls = [...(e.objectUrls ?? []), ...objectUrls]
-  },
-
-  getFrames(id: string | undefined): DrawableFrame[] | undefined {
-    return id ? entries.get(id)?.frames : undefined
-  },
-
   setProvider(id: string, provider: FrameProvider) {
     const e = entry(id)
     e.provider = provider
     e.cache = []
   },
 
-  /** Number of frames in a sequence, whether stored or generated on demand. */
-  frameCount(id: string | undefined): number {
-    if (!id) return 0
-    const e = entries.get(id)
-    if (!e) return 0
-    return e.provider?.frameCount ?? e.frames?.length ?? 0
+  hasProvider(id: string | undefined): boolean {
+    return id ? Boolean(entries.get(id)?.provider) : false
   },
 
-  /** Returns the frame at `index`, clamped to the available range. */
-  getFrame(id: string | undefined, index: number): DrawableFrame | undefined {
+  /** Frame count of a provider-based sequence (frames[] assets derive from ticks). */
+  providerFrameCount(id: string | undefined): number {
+    if (!id) return 0
+    return entries.get(id)?.provider?.frameCount ?? 0
+  },
+
+  /** Returns the provider frame at `index`, clamped, via a small recycling pool. */
+  getProviderFrame(id: string | undefined, index: number): DrawableFrame | undefined {
     if (!id) return undefined
     const e = entries.get(id)
-    if (!e) return undefined
+    const provider = e?.provider
+    if (!e || !provider) return undefined
 
-    if (e.provider) {
-      const { provider } = e
-      const i = Math.max(0, Math.min(provider.frameCount - 1, Math.floor(index)))
-      const cache = (e.cache ??= [])
+    const i = Math.max(0, Math.min(provider.frameCount - 1, Math.floor(index)))
+    const cache = (e.cache ??= [])
 
-      const hitAt = cache.findIndex((c) => c.index === i)
-      if (hitAt >= 0) {
-        // Move to most-recently-used.
-        const [hit] = cache.splice(hitAt, 1)
-        cache.push(hit)
-        return hit.canvas
-      }
-
-      // Recycle the least-recently-used canvas once the pool is full.
-      let canvas: HTMLCanvasElement
-      if (cache.length >= LRU_SIZE) {
-        canvas = cache.shift()!.canvas
-      } else {
-        canvas = document.createElement('canvas')
-      }
-      if (canvas.width !== provider.width || canvas.height !== provider.height) {
-        canvas.width = provider.width
-        canvas.height = provider.height
-      }
-      provider.render(i, canvas)
-      cache.push({ index: i, canvas })
-      return canvas
+    const hitAt = cache.findIndex((c) => c.index === i)
+    if (hitAt >= 0) {
+      const [hit] = cache.splice(hitAt, 1)
+      cache.push(hit)
+      return hit.canvas
     }
 
-    const frames = e.frames
-    if (!frames || frames.length === 0) return undefined
-    const i = Math.max(0, Math.min(frames.length - 1, Math.floor(index)))
-    return frames[i]
+    let canvas: HTMLCanvasElement
+    if (cache.length >= PROVIDER_LRU) {
+      canvas = cache.shift()!.canvas
+    } else {
+      canvas = document.createElement('canvas')
+    }
+    if (canvas.width !== provider.width || canvas.height !== provider.height) {
+      canvas.width = provider.width
+      canvas.height = provider.height
+    }
+    provider.render(i, canvas)
+    cache.push({ index: i, canvas })
+    return canvas
   },
 
   setVideo(id: string, video: HTMLVideoElement, objectUrl?: string) {
@@ -148,9 +303,6 @@ export const assetRegistry = {
     if (!e) return
     e.objectUrls?.forEach((url) => URL.revokeObjectURL(url))
     e.cache = []
-    e.frames?.forEach((f) => {
-      if (typeof ImageBitmap !== 'undefined' && f instanceof ImageBitmap) f.close()
-    })
     if (e.video) {
       e.video.pause()
       e.video.removeAttribute('src')

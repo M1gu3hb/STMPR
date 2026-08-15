@@ -112,11 +112,13 @@ export function scheduleProject(project: Project, fromTime: number) {
     const volume = clip.volume ?? 1
     const fadeIn = clip.fadeIn ?? 0
     const fadeOut = clip.fadeOut ?? 0
+    // Split/trim semantics: the clip plays its source from sourceStartSec onward.
+    const sourceBase = Math.max(0, clip.sourceStartSec ?? 0)
 
     const source = c.createBufferSource()
     source.buffer = buffer
     // Loop short beds (ambience, music) to fill a longer clip.
-    if (clip.duration > buffer.duration + 0.01) {
+    if (sourceBase + clip.duration > buffer.duration + 0.01) {
       source.loop = true
       source.loopEnd = buffer.duration
     }
@@ -141,7 +143,10 @@ export function scheduleProject(project: Project, fromTime: number) {
     source.connect(gain)
     gain.connect(getMaster())
 
-    const sourceOffset = Math.min(offset % buffer.duration, Math.max(0, buffer.duration - 0.01))
+    const sourceOffset = Math.min(
+      (sourceBase + offset) % buffer.duration,
+      Math.max(0, buffer.duration - 0.01),
+    )
     try {
       source.start(startAt, sourceOffset, playDuration)
     } catch {

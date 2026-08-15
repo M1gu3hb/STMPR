@@ -1,13 +1,14 @@
 import { useState } from 'react'
-import { Crosshair, Eraser, MousePointerClick, Sparkles, Wand2 } from 'lucide-react'
+import { Crosshair, Eraser, MousePointerClick, Pipette, Sparkles, Wand2 } from 'lucide-react'
 import { useStore } from '../state/store'
 import { transport } from '../state/transport'
 import { assetRegistry } from '../media/assetRegistry'
 import { CHROMA_SWATCHES, DEFAULT_CHROMA } from '../ai-tools/chromaKey'
 import { chromaFromDetection, detectBackgroundColor } from '../ai-tools/backgroundRemoval'
-import { sequenceFrameIndex } from '../player/compositor'
+import { resolveClipStill } from '../player/compositor'
 import { makeSequenceClip } from '../state/factories'
 import { DEMO_GREEN_ID } from '../demo/demoProject'
+import { beginEyedropper } from '../player/eyedropper'
 import { Badge, ColorField, SectionTitle, Slider, Toggle } from '../ui/primitives'
 
 /** The clip the AI tools operate on — the selection, if it holds pixels. */
@@ -38,13 +39,12 @@ function ChromaKeySection() {
 
   /** Drops the built-in green-screen footage in so the tool has something to key. */
   const loadGreenScreenDemo = () => {
-    const frameCount = assetRegistry.frameCount(DEMO_GREEN_ID)
     const clipToAdd = makeSequenceClip({
       assetId: DEMO_GREEN_ID,
       trackId: 'v2',
       start: transport.getTime(),
       fps,
-      frameCount,
+      ticks: assetRegistry.providerFrameCount(DEMO_GREEN_ID),
       name: 'Figura — Pantalla verde',
     })
     clipToAdd.chroma = { ...DEFAULT_CHROMA, enabled: true }
@@ -83,12 +83,28 @@ function ChromaKeySection() {
       />
 
       <div className={chroma.enabled ? 'flex flex-col gap-3' : 'pointer-events-none flex flex-col gap-3 opacity-40'}>
-        <ColorField
-          label="Color a eliminar"
-          value={chroma.color}
-          onChange={(color) => patch({ color })}
-          swatches={CHROMA_SWATCHES.map((s) => s.color)}
-        />
+        <div className="flex items-end gap-2">
+          <div className="min-w-0 flex-1">
+            <ColorField
+              label="Color a eliminar"
+              value={chroma.color}
+              onChange={(color) => patch({ color })}
+              swatches={CHROMA_SWATCHES.map((s) => s.color)}
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              pushHistory()
+              beginEyedropper((color) => patch({ color }))
+              showToast('Haz clic sobre el color a eliminar en la vista previa.')
+            }}
+            title="Cuentagotas: elige el color haciendo clic en la vista previa"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-panel-3 text-ink-dim transition hover:bg-accent hover:text-white"
+          >
+            <Pipette size={13} />
+          </button>
+        </div>
         <Slider
           label="Tolerancia"
           min={0}
@@ -140,10 +156,10 @@ function RemoveBackgroundSection() {
     setBusy(true)
     try {
       const local = transport.getTime() - clip.start
-      const index = clip.kind === 'sequence' ? sequenceFrameIndex(clip, Math.max(0, local)) : 0
-      const frame = assetRegistry.getFrame(clip.assetId, index)
+      // Unified media resolution: works for sequences, stills AND video frames.
+      const frame = resolveClipStill(useStore.getState().project, clip, Math.max(0, local))
       if (!frame) {
-        showToast('No se pudo leer el frame actual.')
+        showToast('No se pudo leer el frame actual. Coloca el playhead sobre el clip.')
         return
       }
 
