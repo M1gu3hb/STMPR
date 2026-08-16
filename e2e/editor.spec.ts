@@ -107,7 +107,7 @@ test('recargar restaura el proyecto con sus fotos (persistencia real)', async ({
 test('el chroma key elimina el verde de verdad y se puede desactivar', async ({ page }) => {
   await openEditor(page)
 
-  await page.getByRole('button', { name: 'IA', exact: true }).click()
+  await page.getByRole('button', { name: 'Fondo', exact: true }).click()
   await page.getByRole('button', { name: /pantalla verde/i }).click()
   await page.waitForTimeout(600)
 

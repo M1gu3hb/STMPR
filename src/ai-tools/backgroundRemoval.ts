@@ -1,17 +1,16 @@
 /**
  * Background removal.
  *
- * The heavy path (rembg / SAM / a segmentation model) needs a GPU or a Python service,
- * which a static Vercel deployment cannot host — so it is deliberately not wired up
- * yet. What *is* implemented here is the part that works honestly in the browser today:
- * sampling the frame border to find the dominant background colour and handing it to
- * the chroma keyer.
+ * What this does, and only this: it samples the frame border to find the dominant
+ * background colour and hands it to the chroma keyer.
  *
  * For the flat, evenly-lit backdrops most stop-motion setups use — a sheet of card, a
- * green screen, a white wall — this removes the background for real. For a cluttered
+ * green screen, a white wall — that removes the background for real. For a cluttered
  * background it will not, and the UI says so rather than pretending.
  *
- * `segmentSubject` is the seam where a model-backed implementation drops in later.
+ * There is no model-backed segmentation here. A `segmentSubject` placeholder used to
+ * sit at the bottom of this file throwing "not connected yet"; it was removed rather
+ * than left as a seam nobody could use.
  */
 
 import type { DrawableFrame } from '../media/assetRegistry.ts'
@@ -111,12 +110,3 @@ export function chromaFromDetection(detected: DetectedBackground, current: Chrom
   }
 }
 
-/**
- * Placeholder for model-backed segmentation (rembg / SAM / MediaPipe).
- *
- * Kept as an explicit seam so adding it later is a matter of implementing this one
- * function and calling it from the AI panel — no other code needs to change.
- */
-export async function segmentSubject(): Promise<never> {
-  throw new Error('La segmentación por IA todavía no está conectada en esta demo.')
-}

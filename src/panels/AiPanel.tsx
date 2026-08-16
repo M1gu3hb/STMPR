@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Crosshair, Eraser, MousePointerClick, Pipette, Sparkles, Wand2 } from 'lucide-react'
+import { Eraser, Pipette, Sparkles } from 'lucide-react'
 import { useStore } from '../state/store.ts'
 import { transport } from '../state/transport.ts'
 import { assetRegistry } from '../media/assetRegistry.ts'
@@ -204,82 +204,27 @@ function RemoveBackgroundSection() {
         planos: pantalla verde, cartulina, pared lisa.
       </p>
       <p className="mt-1.5 text-[10.5px] leading-relaxed text-ink-faint">
-        Para fondos con textura hará falta segmentación por IA (rembg / SAM). La interfaz ya está
-        preparada; el modelo se conecta después porque no puede ejecutarse en un despliegue
-        estático.
+        Con fondos texturados no funciona: ajusta la tolerancia o usa una máscara manual. No hay
+        segmentación por modelo en esta versión.
       </p>
     </div>
   )
 }
 
-const TRACKING_STEPS = [
-  { icon: MousePointerClick, label: 'Selecciona el personaje', body: 'Elige el clip en la línea de tiempo.' },
-  { icon: Crosshair, label: 'Marca el objeto', body: 'Encuadra lo que quieres seguir.' },
-  { icon: Wand2, label: 'Seguir durante el clip', body: 'El efecto queda pegado al movimiento.' },
-]
-
-function TrackingSection() {
-  const clip = useTargetClip()
-  const showToast = useStore((s) => s.showToast)
-
-  return (
-    <div className="mx-4 rounded-xl border border-line-soft bg-panel-2 p-3">
-      <div className="mb-2.5 flex items-center gap-2">
-        <span className="text-xs font-semibold text-ink">Seguir objeto</span>
-        <Badge tone="warn">Prototipo</Badge>
-      </div>
-
-      <ol className="flex flex-col gap-2">
-        {TRACKING_STEPS.map((step, index) => {
-          const Icon = step.icon
-          const done = index === 0 && Boolean(clip)
-          return (
-            <li key={step.label} className="flex items-start gap-2.5">
-              <span
-                className={[
-                  'mt-px flex h-6 w-6 shrink-0 items-center justify-center rounded-lg',
-                  done ? 'bg-accent text-white' : 'bg-panel-3 text-ink-faint',
-                ].join(' ')}
-              >
-                <Icon size={12} />
-              </span>
-              <div className="min-w-0">
-                <p className="text-[11.5px] font-medium text-ink-dim">
-                  {index + 1}. {step.label}
-                </p>
-                <p className="text-[10.5px] leading-relaxed text-ink-faint">{step.body}</p>
-              </div>
-            </li>
-          )
-        })}
-      </ol>
-
-      <button
-        type="button"
-        onClick={() =>
-          showToast(
-            'El seguimiento de objetos está planificado para la siguiente fase. Hoy los efectos se posicionan a mano desde el inspector.',
-          )
-        }
-        className="mt-3 w-full rounded-lg border border-line px-3 py-2 text-xs font-medium text-ink-dim transition hover:border-accent/50 hover:text-ink"
-      >
-        Ver estado de la función
-      </button>
-    </div>
-  )
-}
-
+/**
+ * Object tracking used to live here as a three-step illustration with a
+ * "Ver estado de la función" button that only raised a toast. A control that does
+ * not do what it says is worse than no control, so the section is gone until the
+ * feature works; nothing in the UI advertises tracking any more.
+ */
 export function AiPanel() {
   return (
     <div className="flex h-full flex-col overflow-y-auto pb-5">
       <SectionTitle>Pantalla verde</SectionTitle>
       <ChromaKeySection />
 
-      <SectionTitle>IA</SectionTitle>
+      <SectionTitle>Fondo</SectionTitle>
       <RemoveBackgroundSection />
-
-      <div className="h-3" />
-      <TrackingSection />
     </div>
   )
 }

@@ -152,13 +152,112 @@ propio bundle (sin CDN).
 
 | Fase | Estado |
 | --- | --- |
-| 0 — Reproducción y matriz | **COMPLETA** (este documento) |
-| 1 — P0 | pendiente |
-| 2 — Editor profesional | pendiente |
-| 3 — Croma/máscaras/tracking | pendiente |
-| 4 — Efectos GPU | pendiente |
-| 5 — Audio/voz/música | pendiente |
-| 6 — Captura | pendiente |
-| 7 — Exportación | pendiente |
-| 8 — Rendimiento | pendiente |
-| 9 — Pruebas | pendiente |
+| 0 — Reproducción y matriz | **COMPLETA** (§0–§3 de este documento) |
+| 1 — P0 | **COMPLETA** (§5) |
+| 2 — Editor profesional (pistas dinámicas, timeline, transform, keyframes) | **NO EMPEZADA** |
+| 3 — Máscaras, GrabCut, tracking (OpenCV.js) | **NO EMPEZADA** |
+| 4 — Efectos GPU (PixiJS) y 20 efectos nuevos | **NO EMPEZADA** (sí hecho: `effectSeed` por clip) |
+| 5 — Voz, efectos de voz, música paramétrica, mezcla | **NO EMPEZADA** (sí hecho: loop explícito, audio embebido) |
+| 6 — Captura avanzada (capabilities, histograma, zebras, safe areas) | **NO EMPEZADA** |
+| 7 — Exportación | **PARCIAL** (`.stmpr` endurecido, toggle de audio, plan de códecs sin audio; faltan resolución personalizada, fit, fondo, rango in/out, estimación de memoria, streaming) |
+| 8 — Rendimiento y limpieza | **PARCIAL** (mediabunny en su propio chunk, cierres y timers saneados; falta virtualizar la tira, evicción de `blobStore`, `__stmprStore` bajo bandera DEV) |
+| 9 — Pruebas | **PARCIAL** (97 unitarias + 19 E2E; faltan las suites de máscaras, tracking, keyframes, voz y las exportaciones que aún no existen) |
+
+---
+
+## 5. Fase 1 — qué se corrigió y cómo está verificado
+
+| # | Problema | Estado | Verificación |
+| --- | --- | --- | --- |
+| P0-1 | Croma sin efecto sobre vídeo (`frame.width` de un `<video>` vale 0) | **CORREGIDO** | `src/media/drawable.ts` como único helper de dimensiones · `tests/drawable.test.ts` (9) · E2E `el chroma key elimina el verde de un VÍDEO importado y el matte avanza por frame` |
+| P0-2 | Persistencia silenciosa y "Guardado" mentiroso | **CORREGIDO** | `src/persistence/mediaQueue.ts` · `flushSave` espera medios, verifica blobs y sólo entonces escribe · estados `Cambios sin guardar` / `Medios pendientes` / `Sin espacio` con reintento · E2E de persistencia ya no es flaky (3/3 con `--repeat-each=3`) |
+| P0-2b | Restauración comprobaba sólo `frames[0]` | **CORREGIDO** | `verifyProjectBlobs` recorre todos los blobs y reporta ids y posiciones exactas |
+| P0-3 | Eliminar el proyecto abierto borraba sus medios | **CORREGIDO** | Botón deshabilitado + rechazo explícito · GC con `liveBlobProvider` (proyecto abierto + todo el historial) |
+| P0-4 | `updateFrames` expandía todos los clips hasta el final del asset | **CORREGIDO** | `src/state/sourceRange.ts` con `sourceTickDuration`/`sourceSpanSec`/`followAsset`/`loop` · `tests/sourceRange.test.ts` (23) · `e2e/ranges.spec.ts` (3) |
+| P0-5 | Undo de eliminación de medios restauraba estado sin runtime | **CORREGIDO** | `releaseUnreachableRuntimes` sustituye al `dispose()` prematuro · `tests/mediaLifecycle.test.ts` (6) |
+| P0-6 | `.stmpr` sin checksums, límites, ni rollback | **CORREGIDO** | SHA-256 + tamaño + MIME por entrada, manifiesto al final, límites de entradas/bytes, rutas y manifiestos duplicados rechazados, importación transaccional con rollback · `tests/stmpr.test.ts` (12) · `e2e/archive.spec.ts` (3) |
+| P0-7 | Un único `<video>` compartido; audio del contenedor ignorado | **CORREGIDO** | `src/media/videoDecoder.ts` (mediabunny `CanvasSink`/`AudioBufferSink`), cache LRU, sinks preview/exacto, `AbortSignal` · E2E `dos clips del mismo vídeo con offsets distintos` y `el audio embebido…` |
+
+### Defectos adicionales encontrados **por** las pruebas nuevas
+
+1. **Todos los frames exportados de un vídeo importado eran idénticos.**
+   `prepareFrame` se llamaba en modo vista previa mientras `renderFrame` se ejecutaba
+   en modo exacto, así que la cache de resolución completa quedaba vacía y el
+   compositor reutilizaba el mismo frame. Lo detectó la comprobación de movimiento
+   del archivo reabierto, no el tamaño del fichero.
+2. **La vista previa no se repintaba al llegar un frame decodificado**, así que un
+   scrub sobre vídeo se quedaba en negro hasta que otra cosa invalidaba el lienzo.
+3. **«Nuevo proyecto» no quedaba registrado como proyecto abierto**: al recargar se
+   reabría el proyecto anterior y el trabajo nuevo parecía perdido (seguía en
+   IndexedDB, simplemente no se abría). Lo detectó `e2e/archive.spec.ts`.
+4. **El indicador de guardado conservaba un «Guardado» anterior** mientras se
+   acumulaban ediciones sin escribir. Era la causa real de la inestabilidad del E2E
+   de persistencia y la misma clase de mentira que el resto de la fase eliminaba.
+
+### Prototipos eliminados
+
+- La sección **«Seguir objeto»** del panel (con su botón «Ver estado de la función»
+  que sólo lanzaba un toast) se ha **eliminado**. No se anuncia tracking en ninguna
+  parte de la interfaz.
+- **`segmentSubject()`** se ha eliminado del código, no sólo de la interfaz.
+- La pestaña **«IA»** pasa a llamarse **«Fondo»**: lo que hay es chroma key y
+  detección del color dominante del borde, no un modelo.
+
+---
+
+## 6. Pendiente (lista exacta, sin adornos)
+
+Nada de lo siguiente está implementado. Ninguna de estas funciones aparece en la
+interfaz prometiéndose a sí misma.
+
+**Fase 2 — editor profesional**
+- Pistas dinámicas (crear, renombrar, reordenar, altura, ocultar, mute, solo,
+  bloquear, eliminar). Siguen siendo 5 pistas fijas.
+- Timeline: multi-selección de clips, copiar/cortar/pegar, ripple delete, eliminar
+  hueco, marcadores, in/out, loop de reproducción, fit, zoom alrededor del cursor,
+  auto-scroll durante el arrastre, snap configurable, panel redimensionable.
+- Handles de transformación en el visor (react-moveable): caja, rotación, pivote,
+  snapping, crop, fit contain/cover/stretch, flip.
+- Keyframes de cualquier propiedad, con interpolaciones.
+
+**Fase 3 — máscaras y seguimiento (OpenCV.js)**
+- Editor de máscaras (rect, elipse, polígono, pincel, feather, expandir/contraer,
+  invertir, overlay, undo por trazo).
+- GrabCut.
+- Tracking por Lucas-Kanade con re-detección, confianza y corrección manual.
+- Segmentación por modelo (SAM 2 / onnxruntime-web).
+
+**Fase 4 — efectos GPU**
+- Backend PixiJS lazy-loaded y los 20 efectos nuevos del listado.
+- Presets de escena originales adicionales.
+
+**Fase 5 — audio**
+- Voice-over con MediaRecorder (dispositivos, medidor, cuenta atrás, monitor).
+- Cadena de efectos de voz (Tone.js).
+- Música procedimental editable y determinista (BPM, tonalidad, escala, capas, seed).
+- Mezcla: pan, solo, ducking, master meter, anti-clipping, automatización.
+
+**Fase 6 — captura**
+- `MediaTrackCapabilities`, zoom/focus/exposure/white balance reales, resolución
+  efectiva, histograma, zebras, focus peaking, safe areas, onion siguiente,
+  fullscreen, revisión y rehacer de la última captura, wake lock, manejo de
+  desconexión de cámara.
+
+**Fase 7 — exportación (lo que falta)**
+- Resolución personalizada, fit (contain/cover/crop/stretch), color de fondo,
+  WebM con alfa, rango in/out, estimación de memoria, streaming / File System
+  Access, cancelación que libere todo el pipeline.
+
+**Fase 8 — rendimiento (lo que falta)**
+- Presupuestos separados por tipo de recurso, evicción real de `blobStore`,
+  virtualización de la tira de frames, `window.__stmprStore` sólo bajo
+  `import.meta.env.DEV`, división del chunk inicial por debajo de 400 kB.
+
+**Deuda concreta detectada y no resuelta**
+- `tsconfig.tsbuildinfo` no está en el índice de Git (verificado: no aparece en
+  `git ls-files`), así que ese punto de la auditoría no requería acción.
+- El aviso `INEFFECTIVE_DYNAMIC_IMPORT` de `src/audio/engine.ts` sigue presente: el
+  módulo se importa estáticamente desde siete sitios, así que el import dinámico de
+  `projectRepository` no separa nada.
+- El chunk inicial es de ~540 kB minificado (~168 kB gzip), por encima del objetivo
+  de 400 kB.

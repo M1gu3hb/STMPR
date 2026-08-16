@@ -69,7 +69,7 @@ test('el chroma key elimina el verde de un VÍDEO importado y el matte avanza po
   const raw = await greenRatio(page)
 
   // 2. Activar el croma sobre el clip de vídeo.
-  await page.getByRole('button', { name: 'IA', exact: true }).click()
+  await page.getByRole('button', { name: 'Fondo', exact: true }).click()
   await page.getByRole('switch').first().click()
 
   // Con el bug de `frame.width` esto se quedaba en el mismo valor que `raw`.
@@ -109,7 +109,7 @@ test('exportar un vídeo con croma produce un archivo real, verificado al reabri
   await importGreenVideo(page)
 
   await addToTimeline(page)
-  await page.getByRole('button', { name: 'IA', exact: true }).click()
+  await page.getByRole('button', { name: 'Fondo', exact: true }).click()
   await page.getByRole('switch').first().click()
   await page.waitForTimeout(500)
 

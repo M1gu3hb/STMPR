@@ -14,7 +14,9 @@ const SECTIONS: { id: SidebarSection; label: string; icon: typeof Image }[] = [
   { id: 'effects', label: 'Efectos', icon: Sparkles },
   { id: 'sounds', label: 'Sonidos', icon: Music },
   { id: 'text', label: 'Texto', icon: Type },
-  { id: 'ai', label: 'IA', icon: Wand2 },
+  // Labelled for what it does. There is no model here: chroma key plus
+  // dominant-border-colour detection.
+  { id: 'ai', label: 'Fondo', icon: Wand2 },
 ]
 
 export function Sidebar() {
