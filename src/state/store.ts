@@ -15,6 +15,24 @@ import { clearChromaCache, dropChromaCache } from '../ai-tools/chromaKey.ts'
 import { splitSourceOffsets, totalTicks } from '../core/time.ts'
 import type { SourceLimits } from './clipOps.ts'
 import { splitKeyframeMap } from './keyframes.ts'
+
+/** Drawing tools the preview overlay can arm. */
+export type MaskTool =
+  | 'off'
+  | 'rect'
+  | 'ellipse'
+  | 'polygon'
+  | 'brush'
+  | 'erase'
+  | 'gc-rect'
+  | 'gc-fg'
+  | 'gc-bg'
+  | 'track-region'
+
+export interface GcDraft {
+  rect: { x: number; y: number; w: number; h: number } | null
+  strokes: { points: number[]; radius: number; kind: 'fg' | 'bg' }[]
+}
 import {
   avRange,
   avSourceTime,
@@ -163,6 +181,16 @@ interface StoreState {
   snapEnabled: boolean
   setSnapEnabled: (snap: boolean) => void
 
+  /** Armed drawing tool for the preview overlay (masks / GrabCut / tracking). */
+  maskTool: MaskTool
+  setMaskTool: (tool: MaskTool) => void
+  /** GrabCut working draft (rect + refine strokes), cleared on apply. */
+  gcDraft: GcDraft
+  setGcDraft: (draft: GcDraft | ((d: GcDraft) => GcDraft)) => void
+  /** Tracking region draft. */
+  trackRegion: { x: number; y: number; w: number; h: number } | null
+  setTrackRegion: (region: { x: number; y: number; w: number; h: number } | null) => void
+
   // assets
   addAssets: (assets: MediaAsset[]) => void
   removeAsset: (id: string) => void
@@ -186,6 +214,13 @@ export const useStore = create<StoreState>((set, get) => ({
   setLoopPlayback: (loop) => set({ loopPlayback: loop }),
   snapEnabled: true,
   setSnapEnabled: (snap) => set({ snapEnabled: snap }),
+  maskTool: 'off',
+  setMaskTool: (tool) => set({ maskTool: tool }),
+  gcDraft: { rect: null, strokes: [] },
+  setGcDraft: (draft) =>
+    set((s) => ({ gcDraft: typeof draft === 'function' ? draft(s.gcDraft) : draft })),
+  trackRegion: null,
+  setTrackRegion: (region) => set({ trackRegion: region }),
   selectedFrameIds: [],
   frameEditorAssetId: null,
   pixelsPerSecond: 90,

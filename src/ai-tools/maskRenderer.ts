@@ -28,15 +28,6 @@ let useCounter = 0
 /** Decoded GrabCut mattes by blobId — small greyscale images, decoded once. */
 const bitmapCache = new Map<string, ImageBitmap | null>()
 const bitmapPending = new Set<string>()
-type MaskListener = () => void
-const listeners = new Set<MaskListener>()
-
-export function onMaskBitmapDecoded(listener: MaskListener): () => void {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
-}
 
 /** Called by the persistence layer to resolve matte blobs. */
 let maskBlobResolver: ((blobId: string) => Promise<Blob | null>) | null = null
@@ -51,7 +42,6 @@ function requestBitmap(blobId: string) {
   void maskBlobResolver(blobId)
     .then(async (blob) => {
       bitmapCache.set(blobId, blob ? await createImageBitmap(blob) : null)
-      listeners.forEach((l) => l())
     })
     .catch(() => bitmapCache.set(blobId, null))
     .finally(() => bitmapPending.delete(blobId))
@@ -73,14 +63,21 @@ export async function ensureMaskBitmap(blobId: string): Promise<ImageBitmap | nu
   }
 }
 
-function maskSignature(mask: ClipMask): string {
+function maskSignature(mask: ClipMask, offset: { dx: number; dy: number }): string {
   return JSON.stringify([
     mask.shapes,
     mask.bitmapBlobId,
+    // The decode state matters: a matte rasterised before its bitmap decoded is
+    // EMPTY, and caching it under the same signature would freeze that emptiness
+    // forever. When the bitmap lands the signature changes and the cache misses.
+    mask.bitmapBlobId ? (bitmapCache.get(mask.bitmapBlobId) ? 'dec' : 'pend') : 'none',
     mask.feather,
     mask.expand,
     mask.invert,
     mask.viewMatte ?? false,
+    // Quantised so a slowly-drifting trajectory does not defeat the cache.
+    Math.round(offset.dx * 2000),
+    Math.round(offset.dy * 2000),
   ])
 }
 
@@ -124,18 +121,28 @@ function drawShape(ctx: CanvasRenderingContext2D, shape: MaskShape, w: number, h
   ctx.stroke()
 }
 
-/** Rasterises the matte (white = keep) at `w`×`h`. */
-export function rasteriseMask(mask: ClipMask, w: number, h: number): HTMLCanvasElement {
+/** Rasterises the matte (white = keep) at `w`×`h`, shifted by a motion offset. */
+export function rasteriseMask(
+  mask: ClipMask,
+  w: number,
+  h: number,
+  offset: { dx: number; dy: number } = { dx: 0, dy: 0 },
+): HTMLCanvasElement {
   const matte = document.createElement('canvas')
   matte.width = w
   matte.height = h
   const ctx = matte.getContext('2d')!
+
+  // A tracking trajectory can drive the whole matte (applyTo: 'mask').
+  ctx.save()
+  ctx.translate(offset.dx * w, offset.dy * h)
 
   const bitmap = mask.bitmapBlobId ? bitmapCache.get(mask.bitmapBlobId) : undefined
   if (mask.bitmapBlobId && bitmap === undefined) requestBitmap(mask.bitmapBlobId)
   if (bitmap) ctx.drawImage(bitmap, 0, 0, w, h)
 
   for (const shape of mask.shapes) drawShape(ctx, shape, w, h)
+  ctx.restore()
   ctx.globalCompositeOperation = 'source-over'
 
   // Expand/contract via blur + threshold: cheap, resolution-independent morphology.
@@ -200,10 +207,11 @@ export function applyClipMask(
   source: DrawableSource,
   clip: Clip,
   cacheKey: string,
+  offset: { dx: number; dy: number } = { dx: 0, dy: 0 },
 ): HTMLCanvasElement | null {
   const mask = clip.mask
   if (!mask?.enabled) return null
-  const signature = maskSignature(mask)
+  const signature = maskSignature(mask, offset)
   const fullKey = `mask:${cacheKey}`
 
   const cached = cache.get(fullKey)
@@ -223,7 +231,7 @@ export function applyClipMask(
   const ctx = canvas.getContext('2d')
   if (!ctx) return null
 
-  const matte = rasteriseMask(mask, w, h)
+  const matte = rasteriseMask(mask, w, h, offset)
 
   ctx.setTransform(1, 0, 0, 1, 0, 0)
   ctx.globalAlpha = 1

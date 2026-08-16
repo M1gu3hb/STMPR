@@ -503,6 +503,13 @@ export function importStmpr(
               ? clip.assetId
               : (assetIdMap.get(clip.assetId) ?? clip.assetId)
             : clip.assetId,
+          // GrabCut mattes are blobs too: remap them with everything else.
+          mask: clip.mask?.bitmapBlobId
+            ? {
+                ...clip.mask,
+                bitmapBlobId: blobIdMap.get(clip.mask.bitmapBlobId) ?? clip.mask.bitmapBlobId,
+              }
+            : clip.mask,
         })),
       }
 

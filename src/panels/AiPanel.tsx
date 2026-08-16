@@ -10,6 +10,7 @@ import { makeSequenceClip } from '../state/factories.ts'
 import { DEMO_GREEN_ID } from '../demo/demoProject.ts'
 import { beginEyedropper } from '../player/eyedropper.ts'
 import { Badge, ColorField, SectionTitle, Slider, Toggle } from '../ui/primitives'
+import { GrabCutSection, MaskSection, TrackingSection } from './MaskTrackPanel'
 
 /** The clip the AI tools operate on — the selection, if it holds pixels. */
 function useTargetClip() {
@@ -211,12 +212,6 @@ function RemoveBackgroundSection() {
   )
 }
 
-/**
- * Object tracking used to live here as a three-step illustration with a
- * "Ver estado de la función" button that only raised a toast. A control that does
- * not do what it says is worse than no control, so the section is gone until the
- * feature works; nothing in the UI advertises tracking any more.
- */
 export function AiPanel() {
   return (
     <div className="flex h-full flex-col overflow-y-auto pb-5">
@@ -225,6 +220,15 @@ export function AiPanel() {
 
       <SectionTitle>Fondo</SectionTitle>
       <RemoveBackgroundSection />
+
+      <SectionTitle>Máscara</SectionTitle>
+      <MaskSection />
+
+      <div className="h-3" />
+      <GrabCutSection />
+
+      <SectionTitle>Seguimiento</SectionTitle>
+      <TrackingSection />
     </div>
   )
 }

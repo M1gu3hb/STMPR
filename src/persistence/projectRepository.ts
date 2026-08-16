@@ -12,6 +12,7 @@ import { PROJECT_SCHEMA_VERSION } from '../state/types.ts'
 import { db, type ProjectRow } from './database.ts'
 import { assetRegistry, blobStore, computePeaks } from '../media/assetRegistry.ts'
 import { thumbnailStore } from '../media/thumbnails.ts'
+import { setMaskBlobResolver } from '../ai-tools/maskRenderer.ts'
 import { registerDemoAssets } from '../demo/demoProject.ts'
 import { getAudioContext } from '../audio/engine.ts'
 import {
@@ -53,6 +54,10 @@ export function installResolvers() {
       return null
     }
   })
+
+  // GrabCut mattes are blobs like any other medium; the mask renderer resolves
+  // them through the same store.
+  setMaskBlobResolver((blobId) => blobStore.resolve(blobId))
 }
 
 // ------------------------------------------------------------------ blobs
@@ -69,12 +74,15 @@ export function persistThumbnail(key: string, dataUrl: string): Promise<boolean>
   return queueThumbnail(key, dataUrl)
 }
 
-/** Every blob id a project's media references. */
+/** Every blob id a project's media references, including GrabCut mattes. */
 export function referencedBlobIds(project: Project): Set<string> {
   const ids = new Set<string>()
   for (const asset of project.assets) {
     if (asset.blobId) ids.add(asset.blobId)
     for (const frame of asset.frames ?? []) ids.add(frame.blobId)
+  }
+  for (const clip of project.clips) {
+    if (clip.mask?.bitmapBlobId) ids.add(clip.mask.bitmapBlobId)
   }
   return ids
 }

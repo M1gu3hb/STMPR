@@ -14,6 +14,7 @@ import { formatTimecode } from '../ui/primitives'
 import { handleCanvasPick, useEyedropperActive } from './eyedropper.ts'
 import { seekTo, stepFrames, togglePlayback, usePlaybackEngine } from './useEngine.ts'
 import { TransformOverlay } from './TransformOverlay'
+import { MaskOverlay } from './MaskOverlay'
 
 function TimeReadout() {
   const time = useTime()
@@ -78,6 +79,7 @@ export function Preview() {
   const playing = useIsPlaying()
   const [fullscreen, setFullscreen] = useState(false)
   const pickingColor = useEyedropperActive()
+  const maskToolActive = useStore((s) => s.maskTool !== 'off')
 
   usePlaybackEngine(canvasRef)
 
@@ -137,7 +139,9 @@ export function Preview() {
             className={`h-full w-full ${pickingColor ? 'cursor-crosshair' : ''}`}
           />
           {/* On-canvas transform handles for the selected visual clip. */}
-          <TransformOverlay canvasRef={canvasRef} disabled={pickingColor} />
+          <TransformOverlay canvasRef={canvasRef} disabled={pickingColor || maskToolActive} />
+          {/* Mask / GrabCut / tracking drawing layer. */}
+          <MaskOverlay canvasRef={canvasRef} />
           {pickingColor && (
             <div className="pointer-events-none absolute inset-x-0 top-2 flex justify-center">
               <span className="rounded-md bg-black/70 px-2.5 py-1 text-[11px] text-white">

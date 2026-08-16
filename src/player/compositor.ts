@@ -33,7 +33,7 @@ import {
   type EffectFrame,
 } from '../effects/renderers.ts'
 import { applyChromaKey, PREVIEW_KEY_MAX_DIMENSION } from '../ai-tools/chromaKey.ts'
-import { applyClipMask } from '../ai-tools/maskRenderer.ts'
+import { applyClipMask, ensureMaskBitmap } from '../ai-tools/maskRenderer.ts'
 import { clipValue } from '../state/keyframes.ts'
 import { drawableSize, type DrawableSource } from '../media/drawable.ts'
 import { getVideoDecoder, type DecodedVideoFrame } from '../media/videoDecoder.ts'
@@ -250,7 +250,14 @@ function drawMedia(
   }
 
   if (clip.mask?.enabled) {
-    const masked = applyClipMask(drawable, clip, cacheKey)
+    // A trajectory with applyTo 'mask' moves the matte over the media instead of
+    // moving the media itself.
+    let maskOffset = { dx: 0, dy: 0 }
+    if (clip.motionTrack?.enabled && clip.motionTrack.applyTo === 'mask') {
+      const px = motionOffsetAt(project, clip, localTime)
+      maskOffset = { dx: px.dx / project.width, dy: px.dy / project.height }
+    }
+    const masked = applyClipMask(drawable, clip, cacheKey, maskOffset)
     if (masked) drawable = masked
   }
 
@@ -385,6 +392,11 @@ export async function prepareFrame(
   for (const clip of project.clips) {
     if (!clipIsActive(clip, time)) continue
     const local = time - clip.start
+    // A GrabCut matte must be decoded before the frame renders — otherwise the
+    // mask rasterises empty and the export (or first preview paint) drops the clip.
+    if (clip.mask?.enabled && clip.mask.bitmapBlobId) {
+      tasks.push(ensureMaskBitmap(clip.mask.bitmapBlobId))
+    }
     if (clip.kind === 'sequence' || clip.kind === 'image') {
       const blobId = sequenceBlobAt(project, clip, local)
       if (blobId) tasks.push(ensureDecoded(blobId))
