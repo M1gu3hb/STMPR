@@ -1,20 +1,54 @@
+import { useState } from 'react'
 import { Play, Plus } from 'lucide-react'
 import { SOUND_CATEGORIES, SOUND_LIBRARY } from '../audio/library.ts'
 import { previewSound } from '../audio/engine.ts'
 import { setDragPayload } from '../state/dragPayload.ts'
 import { addPayload } from '../state/actions.ts'
-import { SectionTitle } from '../ui/primitives'
+import { SectionTitle, Segmented } from '../ui/primitives'
+import { VoiceRecorder } from './VoiceRecorder'
+import { MusicGeneratorPanel } from './MusicGeneratorPanel'
+import { MixerPanel } from './MixerPanel'
+
+type SoundTab = 'library' | 'voice' | 'music' | 'mix'
 
 export function SoundsPanel() {
+  const [tab, setTab] = useState<SoundTab>('library')
+
   return (
     <div className="flex h-full flex-col">
-      <SectionTitle>Sonidos</SectionTitle>
+      <SectionTitle>Sonido</SectionTitle>
 
-      <p className="px-4 pb-3 text-[11px] leading-relaxed text-ink-faint">
-        Biblioteca generada en el propio navegador — sin descargas y sin derechos de autor de
-        terceros.
-      </p>
+      <div className="px-4 pb-3">
+        <Segmented
+          size="sm"
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: 'library', label: 'Sonidos' },
+            { value: 'voice', label: 'Voz' },
+            { value: 'music', label: 'Música' },
+            { value: 'mix', label: 'Mezcla' },
+          ]}
+        />
+      </div>
 
+      {tab === 'voice' && (
+        <div className="min-h-0 flex-1 overflow-y-auto pb-5">
+          <VoiceRecorder />
+        </div>
+      )}
+      {tab === 'music' && (
+        <div className="min-h-0 flex-1 overflow-y-auto pb-5">
+          <MusicGeneratorPanel />
+        </div>
+      )}
+      {tab === 'mix' && (
+        <div className="min-h-0 flex-1 overflow-y-auto pb-5">
+          <MixerPanel />
+        </div>
+      )}
+
+      {tab === 'library' && (
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-5">
         {SOUND_CATEGORIES.map((category) => {
           const sounds = SOUND_LIBRARY.filter((s) => s.category === category)
@@ -63,6 +97,7 @@ export function SoundsPanel() {
           )
         })}
       </div>
+      )}
     </div>
   )
 }

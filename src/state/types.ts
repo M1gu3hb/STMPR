@@ -362,6 +362,8 @@ export interface MediaAsset {
   blobId?: string
   /** Videos only: the container carries an audio track we can decode and mix. */
   hasEmbeddedAudio?: boolean
+  /** Generated music: the parameters that produced it, for later re-editing. */
+  musicParams?: import('../audio/musicGenerator.ts').MusicParams
   /** True for assets shipped with the demo project. */
   builtIn?: boolean
 }
