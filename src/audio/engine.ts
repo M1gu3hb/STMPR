@@ -14,6 +14,8 @@ import { SOUNDS_BY_ID } from './library.ts'
 
 let ctx: AudioContext | null = null
 let master: GainNode | null = null
+let limiter: DynamicsCompressorNode | null = null
+let analyser: AnalyserNode | null = null
 let streamDest: MediaStreamAudioDestinationNode | null = null
 let activeSources: AudioBufferSourceNode[] = []
 
@@ -23,9 +25,30 @@ export function getAudioContext(): AudioContext {
     ctx = new Ctor()
     master = ctx.createGain()
     master.gain.value = 0.9
-    master.connect(ctx.destination)
+    // Clipping protection: a gentle limiter between the master bus and the output,
+    // mirrored by the offline mixdown so preview loudness matches the export.
+    limiter = ctx.createDynamicsCompressor()
+    limiter.threshold.value = -6
+    limiter.ratio.value = 12
+    limiter.attack.value = 0.002
+    limiter.release.value = 0.16
+    analyser = ctx.createAnalyser()
+    analyser.fftSize = 2048
+    master.connect(limiter)
+    limiter.connect(analyser)
+    analyser.connect(ctx.destination)
   }
   return ctx
+}
+
+/** Master level tap for the mix meter. Returns peak 0..1 of the current block. */
+export function masterPeak(): number {
+  if (!analyser) return 0
+  const data = new Float32Array(analyser.fftSize)
+  analyser.getFloatTimeDomainData(data)
+  let peak = 0
+  for (let i = 0; i < data.length; i++) peak = Math.max(peak, Math.abs(data[i]))
+  return peak
 }
 
 function getMaster(): GainNode {
@@ -89,36 +112,22 @@ function bufferForClip(clip: Clip): AudioBuffer | undefined {
   return assetRegistry.getAudio(clip.assetId)
 }
 
-/**
- * True when a video clip should contribute its container's own audio track.
- * Undefined means "yes if the file has one", so importing footage with sound does
- * not silently drop it; the inspector writes an explicit false to mute it.
- */
-export function videoAudioActive(project: Project, clip: Clip): boolean {
-  if (clip.kind !== 'video' || !clip.assetId) return false
-  if (clip.videoAudioEnabled === false) return false
-  const asset = project.assets.find((a) => a.id === clip.assetId)
-  return Boolean(asset?.hasEmbeddedAudio)
-}
+// The mixing rules live in mixGraph.ts and are shared verbatim with the offline
+// mixdown; re-exported here so existing importers keep working.
+import {
+  audibleClips,
+  curveIsFlat,
+  sampleGainCurve,
+  samplePanCurve,
+  voiceIntervals,
+} from './mixGraph.ts'
+import { processVoiceBuffer, processedVoicePeek, voiceFxSignature } from './voiceFx.ts'
+export { audibleClips, videoAudioActive } from './mixGraph.ts'
 
 /**
- * Every clip that makes sound: the audio track plus video clips whose embedded
- * audio is enabled. Both the live scheduler and the offline mixdown walk this, so
- * preview and export cannot drift apart.
- */
-export function audibleClips(project: Project): Clip[] {
-  const mutedTracks = new Set(project.tracks.filter((t) => t.muted).map((t) => t.id))
-  return project.clips.filter((clip) => {
-    if (mutedTracks.has(clip.trackId)) return false
-    if (clip.kind === 'audio') return true
-    return videoAudioActive(project, clip)
-  })
-}
-
-/**
- * Whether a source should repeat. Looping is now an explicit clip property: the
- * old rule ("the slot is longer than the medium, so loop") turned an accidental
- * drag into a repeating bed nobody asked for.
+ * Whether a source should repeat. Looping is an explicit clip property: the old
+ * rule ("the slot is longer than the medium, so loop") turned an accidental drag
+ * into a repeating bed nobody asked for.
  */
 function shouldLoop(clip: Clip): boolean {
   return clip.loop === true
@@ -127,28 +136,40 @@ function shouldLoop(clip: Clip): boolean {
 /**
  * Schedules every audio clip that is still ahead of `fromTime`.
  * Call `stopAllAudio` before re-scheduling (on seek or pause).
+ *
+ * Gain and pan are sampled from the shared mixGraph curves (volume/pan keyframes,
+ * fades, track gain/pan, ducking) so live playback and the offline mixdown are the
+ * same arithmetic. Voice FX chains are pre-rendered into processed buffers.
  */
 export function scheduleProject(project: Project, fromTime: number) {
   const c = getAudioContext()
   const now = c.currentTime
+  const intervals = voiceIntervals(project)
 
   for (const clip of audibleClips(project)) {
     const end = clip.start + clip.duration
     if (end <= fromTime) continue
 
-    const buffer = bufferForClip(clip)
-    if (!buffer) continue
+    const rawBuffer = bufferForClip(clip)
+    if (!rawBuffer) continue
 
     const offset = Math.max(0, fromTime - clip.start)
     const playDuration = clip.duration - offset
     if (playDuration <= 0.01) continue
 
     const startAt = now + Math.max(0, clip.start - fromTime)
-    const volume = clip.volume ?? 1
-    const fadeIn = clip.fadeIn ?? 0
-    const fadeOut = clip.fadeOut ?? 0
     // Split/trim semantics: the clip plays its source from sourceStartSec onward.
     const sourceBase = Math.max(0, clip.sourceStartSec ?? 0)
+
+    // Voice FX: use the processed buffer when it is already rendered; kick the
+    // render off otherwise and re-schedule when it lands (playback keeps going
+    // with the dry signal rather than stalling).
+    let buffer = rawBuffer
+    if (clip.kind === 'audio' && clip.voiceFx?.enabled) {
+      const cacheKey = clip.soundId ? `snd:${clip.soundId}` : (clip.assetId ?? clip.id)
+      const processed = peekProcessedVoice(rawBuffer, clip.voiceFx, cacheKey)
+      if (processed) buffer = processed
+    }
 
     const source = c.createBufferSource()
     source.buffer = buffer
@@ -161,25 +182,26 @@ export function scheduleProject(project: Project, fromTime: number) {
     // is no time-stretch yet, and pretending otherwise would be the dishonest option.
     if (clip.kind === 'video') source.playbackRate.value = clip.speed ?? 1
 
+    const window = { playOffset: offset, playDuration }
     const gain = c.createGain()
-
-    // Fade in — if we resumed mid-fade, start partway up the ramp.
-    if (fadeIn > 0 && offset < fadeIn) {
-      gain.gain.setValueAtTime(volume * (offset / fadeIn), startAt)
-      gain.gain.linearRampToValueAtTime(volume, startAt + (fadeIn - offset))
+    const gainCurve = sampleGainCurve(project, clip, window, intervals)
+    if (curveIsFlat(gainCurve)) {
+      gain.gain.setValueAtTime(gainCurve[0], startAt)
     } else {
-      gain.gain.setValueAtTime(volume, startAt)
+      gain.gain.setValueCurveAtTime(gainCurve, startAt, playDuration)
     }
 
-    // Fade out over the tail of the clip.
-    if (fadeOut > 0) {
-      const fadeStart = startAt + Math.max(0, playDuration - fadeOut)
-      gain.gain.setValueAtTime(gain.gain.value, fadeStart)
-      gain.gain.linearRampToValueAtTime(0.0001, startAt + playDuration)
+    const panner = c.createStereoPanner()
+    const panCurve = samplePanCurve(project, clip, window)
+    if (curveIsFlat(panCurve)) {
+      panner.pan.setValueAtTime(panCurve[0], startAt)
+    } else {
+      panner.pan.setValueCurveAtTime(panCurve, startAt, playDuration)
     }
 
     source.connect(gain)
-    gain.connect(getMaster())
+    gain.connect(panner)
+    panner.connect(getMaster())
 
     const rawOffset = sourceBase + offset * (clip.kind === 'video' ? (clip.speed ?? 1) : 1)
     const sourceOffset = shouldLoop(clip)
@@ -197,6 +219,49 @@ export function scheduleProject(project: Project, fromTime: number) {
     }
     activeSources.push(source)
   }
+}
+
+// Processed-voice lookup that never blocks the scheduler: returns the cached
+// buffer if the render finished, otherwise starts it and notifies when done.
+const voiceRenders = new Set<string>()
+type VoiceReadyListener = () => void
+const voiceReadyListeners = new Set<VoiceReadyListener>()
+
+export function onVoiceFxReady(listener: VoiceReadyListener): () => void {
+  voiceReadyListeners.add(listener)
+  return () => {
+    voiceReadyListeners.delete(listener)
+  }
+}
+
+function peekProcessedVoice(
+  buffer: AudioBuffer,
+  fx: NonNullable<Clip['voiceFx']>,
+  cacheKey: string,
+): AudioBuffer | null {
+  const key = `${cacheKey}|${voiceFxSignature(fx)}`
+  const hit = processedVoicePeek(key)
+  if (hit) return hit
+  if (!voiceRenders.has(key)) {
+    voiceRenders.add(key)
+    void processVoiceBuffer(buffer, fx, cacheKey)
+      .then(() => {
+        voiceReadyListeners.forEach((l) => l())
+      })
+      .finally(() => voiceRenders.delete(key))
+  }
+  return null
+}
+
+/** Awaitable variant used by the offline mixdown and the WAV export. */
+export async function processedBufferForClip(clip: Clip): Promise<AudioBuffer | undefined> {
+  const raw = bufferForClip(clip)
+  if (!raw) return undefined
+  if (clip.kind === 'audio' && clip.voiceFx?.enabled) {
+    const cacheKey = clip.soundId ? `snd:${clip.soundId}` : (clip.assetId ?? clip.id)
+    return processVoiceBuffer(raw, clip.voiceFx, cacheKey)
+  }
+  return raw
 }
 
 export function stopAllAudio() {

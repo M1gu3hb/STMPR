@@ -14,6 +14,7 @@ import { disposeVideoDecoder } from '../media/videoDecoder.ts'
 import { clearChromaCache, dropChromaCache } from '../ai-tools/chromaKey.ts'
 import { splitSourceOffsets, totalTicks } from '../core/time.ts'
 import type { SourceLimits } from './clipOps.ts'
+import { splitKeyframeMap } from './keyframes.ts'
 import {
   avRange,
   avSourceTime,
@@ -35,10 +36,28 @@ export const DEFAULT_TRACKS: Track[] = [
 ]
 
 /**
- * Video tracks render bottom-up: VIDEO 1 is the base layer, VIDEO 3 composites last.
- * The UI lists them top-down, so rendering walks this array in reverse.
+ * Video tracks render bottom-up: the LAST video track in the display list is the
+ * base plate and the first composites on top. Tracks are dynamic, so the order is
+ * derived from the project, not from a hardcoded id list.
  */
-export const VIDEO_TRACK_ORDER = ['v1', 'v2', 'v3']
+export function videoTracksBottomUp(project: Project): Track[] {
+  return project.tracks.filter((t) => t.kind === 'video').reverse()
+}
+
+/**
+ * Solo semantics per kind: when any track of a kind is solo, only solo tracks of
+ * that kind are visible/audible.
+ */
+export function trackActive(project: Project, track: Track): boolean {
+  const peers = project.tracks.filter((t) => t.kind === track.kind)
+  const anySolo = peers.some((t) => t.solo)
+  if (track.kind === 'video') {
+    if (track.hidden) return false
+    return anySolo ? Boolean(track.solo) : true
+  }
+  if (track.muted) return false
+  return anySolo ? Boolean(track.solo) : true
+}
 
 let counter = 0
 export function uid(prefix = 'id'): string {
@@ -82,6 +101,8 @@ interface StoreState {
   project: Project
   section: SidebarSection
   selectedClipId: string | null
+  /** Multi-selection; `selectedClipId` is always its last element (or null). */
+  selectedClipIds: string[]
   selectedAssetIds: string[]
   /** Frame-strip selection (frame item ids) for the granular editor. */
   selectedFrameIds: string[]
@@ -118,8 +139,29 @@ interface StoreState {
   addClips: (clips: Clip[]) => void
   updateClip: (id: string, patch: Partial<Clip>) => void
   removeClip: (id: string) => void
+  /** Removes several clips in one history step; ripple closes the gaps left behind. */
+  removeClips: (ids: string[], options?: { ripple?: boolean }) => void
   splitClipAt: (time: number) => void
   selectClip: (id: string | null) => void
+  selectClips: (ids: string[]) => void
+  toggleClipSelection: (id: string) => void
+
+  // tracks
+  addTrack: (kind: Track['kind'], name?: string, extra?: Partial<Track>) => string
+  updateTrack: (id: string, patch: Partial<Track>) => void
+  moveTrack: (id: string, direction: -1 | 1) => void
+  removeTrack: (id: string) => void
+
+  // markers & work area
+  addMarker: (time: number, name?: string) => void
+  removeMarker: (id: string) => void
+  setWorkArea: (inPoint: number | undefined, outPoint: number | undefined) => void
+
+  // UI-only playback loop toggle (not serialised)
+  loopPlayback: boolean
+  setLoopPlayback: (loop: boolean) => void
+  snapEnabled: boolean
+  setSnapEnabled: (snap: boolean) => void
 
   // assets
   addAssets: (assets: MediaAsset[]) => void
@@ -138,7 +180,12 @@ export const useStore = create<StoreState>((set, get) => ({
   project: emptyProject(),
   section: 'media',
   selectedClipId: null,
+  selectedClipIds: [],
   selectedAssetIds: [],
+  loopPlayback: false,
+  setLoopPlayback: (loop) => set({ loopPlayback: loop }),
+  snapEnabled: true,
+  setSnapEnabled: (snap) => set({ snapEnabled: snap }),
   selectedFrameIds: [],
   frameEditorAssetId: null,
   pixelsPerSecond: 90,
@@ -160,13 +207,15 @@ export const useStore = create<StoreState>((set, get) => ({
     set((s) => {
       if (s.past.length === 0) return s
       const previous = s.past[s.past.length - 1]
+      const selectedClipIds = s.selectedClipIds.filter((id) =>
+        previous.clips.some((c) => c.id === id),
+      )
       return {
         past: s.past.slice(0, -1),
         project: previous,
         future: [s.project, ...s.future].slice(0, HISTORY_LIMIT),
-        selectedClipId: previous.clips.some((c) => c.id === s.selectedClipId)
-          ? s.selectedClipId
-          : null,
+        selectedClipIds,
+        selectedClipId: selectedClipIds[selectedClipIds.length - 1] ?? null,
       }
     }),
 
@@ -174,11 +223,15 @@ export const useStore = create<StoreState>((set, get) => ({
     set((s) => {
       if (s.future.length === 0) return s
       const next = s.future[0]
+      const selectedClipIds = s.selectedClipIds.filter((id) =>
+        next.clips.some((c) => c.id === id),
+      )
       return {
         past: [...s.past, s.project].slice(-HISTORY_LIMIT),
         project: next,
         future: s.future.slice(1),
-        selectedClipId: next.clips.some((c) => c.id === s.selectedClipId) ? s.selectedClipId : null,
+        selectedClipIds,
+        selectedClipId: selectedClipIds[selectedClipIds.length - 1] ?? null,
       }
     }),
 
@@ -238,6 +291,7 @@ export const useStore = create<StoreState>((set, get) => ({
       past: [],
       future: [],
       selectedClipId: null,
+      selectedClipIds: [],
       selectedAssetIds: [],
       selectedFrameIds: [],
       frameEditorAssetId: null,
@@ -253,6 +307,7 @@ export const useStore = create<StoreState>((set, get) => ({
     set((s) => ({
       project: { ...emptyProject('Proyecto sin título'), fps: s.project.fps },
       selectedClipId: null,
+      selectedClipIds: [],
       selectedAssetIds: [],
       selectedFrameIds: [],
       frameEditorAssetId: null,
@@ -283,11 +338,36 @@ export const useStore = create<StoreState>((set, get) => ({
     })),
 
   removeClip: (id) => {
+    get().removeClips([id])
+  },
+
+  removeClips: (ids, options = {}) => {
+    if (ids.length === 0) return
     get().pushHistory()
-    set((s) => ({
-      project: touch({ ...s.project, clips: s.project.clips.filter((c) => c.id !== id) }),
-      selectedClipId: s.selectedClipId === id ? null : s.selectedClipId,
-    }))
+    set((s) => {
+      const doomed = new Set(ids)
+      const removed = s.project.clips.filter((c) => doomed.has(c.id))
+      let clips = s.project.clips.filter((c) => !doomed.has(c.id))
+
+      if (options.ripple) {
+        // Per track: everything after a removed clip slides left by its duration,
+        // so the cut closes instead of leaving a hole.
+        for (const gone of [...removed].sort((a, b) => b.start - a.start)) {
+          clips = clips.map((c) =>
+            c.trackId === gone.trackId && c.start >= gone.start + gone.duration - 1e-9
+              ? { ...c, start: Math.max(gone.start, c.start - gone.duration) }
+              : c,
+          )
+        }
+      }
+
+      const selectedClipIds = s.selectedClipIds.filter((cid) => !doomed.has(cid))
+      return {
+        project: touch({ ...s.project, clips }),
+        selectedClipIds,
+        selectedClipId: selectedClipIds[selectedClipIds.length - 1] ?? null,
+      }
+    })
   },
 
   splitClipAt: (time) => {
@@ -334,16 +414,147 @@ export const useStore = create<StoreState>((set, get) => ({
       left.fadeOut = 0
       right.fadeIn = 0
     }
+
+    // Keyframes: bake the boundary value into both halves so nothing jumps.
+    if (clip.keyframes) {
+      const kf = splitKeyframeMap(clip.keyframes, leftDuration)
+      left.keyframes = kf.left
+      right.keyframes = kf.right
+    }
+
     set((s) => ({
       project: touch({
         ...s.project,
         clips: s.project.clips.flatMap((c) => (c.id === clip.id ? [left, right] : [c])),
       }),
       selectedClipId: left.id,
+      selectedClipIds: [left.id],
     }))
   },
 
-  selectClip: (id) => set({ selectedClipId: id }),
+  selectClip: (id) => set({ selectedClipId: id, selectedClipIds: id ? [id] : [] }),
+
+  selectClips: (ids) =>
+    set({ selectedClipIds: ids, selectedClipId: ids[ids.length - 1] ?? null }),
+
+  toggleClipSelection: (id) =>
+    set((s) => {
+      const ids = s.selectedClipIds.includes(id)
+        ? s.selectedClipIds.filter((c) => c !== id)
+        : [...s.selectedClipIds, id]
+      return { selectedClipIds: ids, selectedClipId: ids[ids.length - 1] ?? null }
+    }),
+
+  // ------------------------------------------------------------- tracks
+
+  addTrack: (kind, name, extra = {}) => {
+    get().pushHistory()
+    const id = uid('trk')
+    const count = get().project.tracks.filter((t) => t.kind === kind).length
+    const track: Track = {
+      id,
+      name: name ?? (kind === 'video' ? `VIDEO ${count + 1}` : `AUDIO ${count + 1}`),
+      kind,
+      muted: false,
+      hidden: false,
+      locked: false,
+      ...extra,
+    }
+    set((s) => {
+      // New video tracks go on top (they composite last); audio tracks at the bottom.
+      const tracks =
+        kind === 'video' ? [track, ...s.project.tracks] : [...s.project.tracks, track]
+      return { project: touch({ ...s.project, tracks }) }
+    })
+    return id
+  },
+
+  updateTrack: (id, patch) =>
+    set((s) => ({
+      project: touch({
+        ...s.project,
+        tracks: s.project.tracks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+      }),
+    })),
+
+  moveTrack: (id, direction) => {
+    get().pushHistory()
+    set((s) => {
+      const tracks = [...s.project.tracks]
+      const index = tracks.findIndex((t) => t.id === id)
+      const target = index + direction
+      if (index < 0 || target < 0 || target >= tracks.length) return s
+      // Keep the video block above the audio block: reordering never interleaves kinds.
+      if (tracks[index].kind !== tracks[target].kind) return s
+      ;[tracks[index], tracks[target]] = [tracks[target], tracks[index]]
+      return { project: touch({ ...s.project, tracks }) }
+    })
+  },
+
+  removeTrack: (id) => {
+    get().pushHistory()
+    set((s) => {
+      const track = s.project.tracks.find((t) => t.id === id)
+      if (!track) return s
+      // The last track of a kind stays: clips of that kind need somewhere to live.
+      if (s.project.tracks.filter((t) => t.kind === track.kind).length <= 1) return s
+      const doomedClips = new Set(
+        s.project.clips.filter((c) => c.trackId === id).map((c) => c.id),
+      )
+      const selectedClipIds = s.selectedClipIds.filter((cid) => !doomedClips.has(cid))
+      return {
+        project: touch({
+          ...s.project,
+          tracks: s.project.tracks.filter((t) => t.id !== id),
+          clips: s.project.clips.filter((c) => c.trackId !== id),
+        }),
+        selectedClipIds,
+        selectedClipId: selectedClipIds[selectedClipIds.length - 1] ?? null,
+      }
+    })
+  },
+
+  // ------------------------------------------------------------- markers & work area
+
+  addMarker: (time, name) => {
+    get().pushHistory()
+    set((s) => ({
+      project: touch({
+        ...s.project,
+        markers: [
+          ...(s.project.markers ?? []),
+          { id: uid('mk'), time: Math.max(0, time), name },
+        ].sort((a, b) => a.time - b.time),
+      }),
+    }))
+  },
+
+  removeMarker: (id) => {
+    get().pushHistory()
+    set((s) => ({
+      project: touch({
+        ...s.project,
+        markers: (s.project.markers ?? []).filter((m) => m.id !== id),
+      }),
+    }))
+  },
+
+  setWorkArea: (inPoint, outPoint) => {
+    get().pushHistory()
+    set((s) => {
+      // Normalise: both set and inverted → swap; equal → clear.
+      let a = inPoint
+      let b = outPoint
+      if (a !== undefined && b !== undefined) {
+        if (a > b) [a, b] = [b, a]
+        if (Math.abs(a - b) < 1e-6) {
+          a = undefined
+          b = undefined
+        }
+      }
+      return { project: touch({ ...s.project, inPoint: a, outPoint: b }) }
+    })
+  },
 
   addAssets: (assets) =>
     set((s) => ({

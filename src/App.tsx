@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { useStore } from './state/store.ts'
+import { projectDuration, useStore } from './state/store.ts'
 import { transport } from './state/transport.ts'
+import {
+  copySelectedClips,
+  cutSelectedClips,
+  duplicateSelectedClips,
+  pasteClips,
+} from './state/actions.ts'
+import { seekTo } from './player/useEngine.ts'
 import { TopBar } from './editor/TopBar'
 import { Sidebar } from './editor/Sidebar'
 import { Preview } from './player/Preview'
@@ -117,6 +124,18 @@ export function App() {
   // Read on first render rather than in an effect, so the tour never flashes in
   // after the editor has already painted.
   const [showOnboarding, setShowOnboarding] = useState(() => !hasSeenOnboarding())
+  const [timelineHeight, setTimelineHeight] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem('stmpr.timelineHeight'))
+      return Number.isFinite(saved) && saved >= 160 ? saved : 264
+    } catch {
+      return 264
+    }
+  })
+  const timelineHeightRef = useRef(timelineHeight)
+  useEffect(() => {
+    timelineHeightRef.current = timelineHeight
+  }, [timelineHeight])
   const [showExport, setShowExport] = useState(false)
   const [showProjects, setShowProjects] = useState(false)
   const [ready, setReady] = useState(false)
@@ -178,25 +197,67 @@ export function App() {
       } else if (mod && e.key.toLowerCase() === 'y') {
         e.preventDefault()
         store.redo()
-      } else if (mod && e.key.toLowerCase() === 'd') {
-        // Duplicate the selected clip in place (shifted right by its duration).
-        const clip = store.project.clips.find((c) => c.id === store.selectedClipId)
-        if (clip) {
+      } else if (mod && e.key.toLowerCase() === 'c') {
+        if (store.selectedClipIds.length > 0) {
           e.preventDefault()
-          const copy = { ...clip, id: `${clip.id}_d${Date.now().toString(36)}`, start: clip.start + clip.duration }
-          store.addClip(copy)
-          store.selectClip(copy.id)
+          const n = copySelectedClips()
+          if (n > 0) store.showToast(`${n} clip(s) copiados`)
+        }
+      } else if (mod && e.key.toLowerCase() === 'x') {
+        if (store.selectedClipIds.length > 0) {
+          e.preventDefault()
+          const n = cutSelectedClips()
+          if (n > 0) store.showToast(`${n} clip(s) cortados`)
+        }
+      } else if (mod && e.key.toLowerCase() === 'v') {
+        e.preventDefault()
+        const n = pasteClips(transport.getTime())
+        if (n > 0) store.showToast(`${n} clip(s) pegados en el playhead`)
+      } else if (mod && e.key.toLowerCase() === 'd') {
+        if (store.selectedClipIds.length > 0) {
+          e.preventDefault()
+          duplicateSelectedClips()
         }
       } else if (e.key === 's' || e.key === 'S') {
         if (store.selectedClipId) {
           e.preventDefault()
           store.splitClipAt(transport.getTime())
         }
+      } else if (e.key === 'i' || e.key === 'I') {
+        e.preventDefault()
+        if (e.shiftKey) store.setWorkArea(undefined, store.project.outPoint)
+        else store.setWorkArea(transport.getTime(), store.project.outPoint)
+      } else if (e.key === 'o' || e.key === 'O') {
+        e.preventDefault()
+        if (e.shiftKey) store.setWorkArea(store.project.inPoint, undefined)
+        else store.setWorkArea(store.project.inPoint, transport.getTime())
+      } else if (e.key === 'm' || e.key === 'M') {
+        e.preventDefault()
+        if (e.shiftKey) {
+          // Remove the marker nearest to the playhead (within half a second).
+          const t = transport.getTime()
+          const nearest = [...(store.project.markers ?? [])].sort(
+            (a, b) => Math.abs(a.time - t) - Math.abs(b.time - t),
+          )[0]
+          if (nearest && Math.abs(nearest.time - t) < 0.5) store.removeMarker(nearest.id)
+        } else {
+          store.addMarker(transport.getTime())
+        }
+      } else if (e.key === 'l' || e.key === 'L') {
+        e.preventDefault()
+        store.setLoopPlayback(!store.loopPlayback)
+        store.showToast(store.loopPlayback ? 'Loop desactivado' : 'Loop activado')
+      } else if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault()
+        window.dispatchEvent(new CustomEvent('stmpr:fit-timeline'))
+      } else if (e.key === 'End') {
+        e.preventDefault()
+        seekTo(projectDuration(store.project))
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (store.selectedFrameIds.length > 0) return // the strip handles frames
-        if (!store.selectedClipId) return
+        if (store.selectedClipIds.length === 0) return
         e.preventDefault()
-        store.removeClip(store.selectedClipId)
+        store.removeClips(store.selectedClipIds, { ripple: e.shiftKey })
       } else if (e.key === 'Escape') {
         store.selectClip(null)
         store.selectFrames([])
@@ -217,7 +278,35 @@ export function App() {
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">
             <Preview />
             <FrameStrip />
-            <div className="h-[264px] shrink-0">
+            {/* Drag handle: the timeline panel is resizable, not a fixed 264 px. */}
+            <div
+              onPointerDown={(e) => {
+                e.preventDefault()
+                const startY = e.clientY
+                const startHeight = timelineHeightRef.current
+                const onMove = (ev: PointerEvent) => {
+                  const next = Math.min(
+                    Math.max(160, startHeight + (startY - ev.clientY)),
+                    Math.max(200, window.innerHeight - 220),
+                  )
+                  setTimelineHeight(next)
+                }
+                const onUp = () => {
+                  window.removeEventListener('pointermove', onMove)
+                  window.removeEventListener('pointerup', onUp)
+                  try {
+                    localStorage.setItem('stmpr.timelineHeight', String(timelineHeightRef.current))
+                  } catch {
+                    /* preference simply does not stick */
+                  }
+                }
+                window.addEventListener('pointermove', onMove)
+                window.addEventListener('pointerup', onUp)
+              }}
+              title="Arrastra para cambiar la altura de la linea de tiempo"
+              className="h-1.5 shrink-0 cursor-row-resize bg-line/60 transition hover:bg-accent/60"
+            />
+            <div style={{ height: timelineHeight }} className="shrink-0">
               <Timeline />
             </div>
           </main>

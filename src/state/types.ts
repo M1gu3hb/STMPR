@@ -9,6 +9,9 @@
 
 export type TrackKind = 'video' | 'audio'
 
+/** What an audio track is *for* — drives ducking and the voice recorder target. */
+export type AudioRole = 'music' | 'sfx' | 'voice'
+
 export interface Track {
   id: string
   /** Display label, e.g. "VIDEO 1 — Stop Motion". */
@@ -17,6 +20,27 @@ export interface Track {
   muted: boolean
   hidden: boolean
   locked: boolean
+  /** When any track of a kind is solo, only solo tracks of that kind play/show. */
+  solo?: boolean
+  /** Row height in px; undefined = default per kind. */
+  height?: number
+  /** Track-level gain multiplier, 0..1.5 (audio tracks). */
+  gain?: number
+  /** Track-level stereo pan, -1..1 (audio tracks). */
+  pan?: number
+  /** Audio tracks: role for mixing behaviour (ducking targets 'music'). */
+  audioRole?: AudioRole
+  /** Music tracks with this on dip automatically while voice clips play. */
+  duckUnderVoice?: boolean
+}
+
+/** A named point on the ruler. Serialised with the project. */
+export interface Marker {
+  id: string
+  /** Seconds from project start. */
+  time: number
+  name?: string
+  color?: string
 }
 
 export type ClipKind = 'sequence' | 'video' | 'image' | 'audio' | 'effect' | 'text'
@@ -31,6 +55,23 @@ export interface Transform {
   rotation: number
   /** 0..1 */
   opacity: number
+  /** Non-uniform scale multipliers on top of `scale`. Default 1. */
+  scaleX?: number
+  scaleY?: number
+  /** Mirror the media. Capture stays unmirrored; this is a compositional choice. */
+  flipH?: boolean
+  flipV?: boolean
+}
+
+/** How a media clip maps its pixels into the project frame. */
+export type FitMode = 'cover' | 'contain' | 'stretch'
+
+/** Normalised source crop rectangle (0..1 of the medium). */
+export interface CropRect {
+  x: number
+  y: number
+  w: number
+  h: number
 }
 
 export interface ChromaKey {
@@ -136,7 +177,17 @@ export interface Clip {
   /** 1 = normal speed. */
   speed?: number
   transform?: Transform
+  /** How the media fills the frame. Default 'cover' (historical behaviour). */
+  fitMode?: FitMode
+  /** Optional source crop, applied before fitting. */
+  crop?: CropRect
   chroma?: ChromaKey
+  /** Non-destructive per-clip mask (shapes and/or a rasterised matte). */
+  mask?: ClipMask
+  /** Motion-tracking trajectory, applied per `track.applyTo`. */
+  motionTrack?: MotionTrack
+  /** Animated properties; times are seconds local to the clip. */
+  keyframes?: import('./keyframes.ts').KeyframeMap
 
   // --- effect ---
   effectId?: string
@@ -155,13 +206,101 @@ export interface Clip {
   videoAudioEnabled?: boolean
   /** 0..1.5 */
   volume?: number
+  /** Stereo position, -1 (left) .. 1 (right). */
+  pan?: number
   /** Seconds. */
   fadeIn?: number
   fadeOut?: number
+  /** Voice processing chain for recorded audio. */
+  voiceFx?: VoiceFx
+}
+
+// ---------------------------------------------------------------- masks
+
+export type MaskShapeKind = 'rect' | 'ellipse' | 'polygon' | 'brush'
+
+/**
+ * One mask shape in normalised media coordinates (0..1 of the source frame).
+ * Brush strokes are polylines with a radius; `erase` subtracts from the matte.
+ */
+export interface MaskShape {
+  id: string
+  kind: MaskShapeKind
+  /** rect/ellipse: bounding box. */
+  x?: number
+  y?: number
+  w?: number
+  h?: number
+  /** polygon/brush: vertex list, pairs of normalised coordinates. */
+  points?: number[]
+  /** brush: stroke radius as a fraction of the media's largest side. */
+  radius?: number
+  erase?: boolean
+}
+
+export interface ClipMask {
+  enabled: boolean
+  shapes: MaskShape[]
+  /** Optional rasterised matte (e.g. from GrabCut), stored as a blob (PNG alpha). */
+  bitmapBlobId?: string
+  /** 0..1 — blur applied to the matte edge. */
+  feather: number
+  /** -1..1 — negative contracts the matte, positive expands it. */
+  expand: number
+  invert: boolean
+  /** Render the matte itself instead of the masked media. */
+  viewMatte?: boolean
+}
+
+// ---------------------------------------------------------------- tracking
+
+export interface MotionTrackPoint {
+  /** Source tick (sequences) or source frame index at the tracked fps (video). */
+  tick: number
+  /** Offset from the first tracked frame, in normalised media coordinates. */
+  dx: number
+  dy: number
+  /** 0..1 — fraction of feature points that survived into this frame. */
+  confidence: number
+}
+
+export interface MotionTrack {
+  enabled: boolean
+  /** The region the features were detected in (normalised media coords). */
+  region: { x: number; y: number; w: number; h: number }
+  points: MotionTrackPoint[]
+  /** What the trajectory drives. */
+  applyTo: 'transform' | 'mask'
+}
+
+// ---------------------------------------------------------------- voice FX
+
+export interface VoiceFx {
+  enabled: boolean
+  preset: string
+  /** dB below which the gate mutes; 0 disables. */
+  gateThresholdDb: number
+  /** EQ gains in dB. */
+  eqLowDb: number
+  eqMidDb: number
+  eqHighDb: number
+  compressor: boolean
+  /** Semitones, -12..12; 0 disables. */
+  pitchSemitones: number
+  /** 0..1 waveshaper drive; 0 disables. */
+  distortion: number
+  /** 0..1 mix; 0 disables. */
+  delayMix: number
+  delayTimeSec: number
+  delayFeedback: number
+  /** 0..1 mix; 0 disables. */
+  reverbMix: number
+  /** Seconds of procedural impulse response. */
+  reverbSize: number
 }
 
 /** Bumped on breaking model changes; persistence migrates older versions forward. */
-export const PROJECT_SCHEMA_VERSION = 2
+export const PROJECT_SCHEMA_VERSION = 3
 
 export interface Project {
   /** Stable identity used by persistence; assigned on creation. */
@@ -176,6 +315,11 @@ export interface Project {
   clips: Clip[]
   /** Media bin — assets belong to the project so save/load/export travel together. */
   assets: MediaAsset[]
+  /** Named ruler positions. */
+  markers?: Marker[]
+  /** Work-area range for looped playback and ranged export, in seconds. */
+  inPoint?: number
+  outPoint?: number
   createdAt: number
   modifiedAt: number
 }

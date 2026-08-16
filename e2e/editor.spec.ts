@@ -173,7 +173,7 @@ test('un proyecto vacío no puede exportar; la demo exporta un vídeo real', asy
   await page.getByRole('button', { name: 'Exportar', exact: true }).click()
   await expect(page.getByText(/no tiene contenido visual/)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Exportar vídeo' })).toBeDisabled()
-  await page.getByRole('button', { name: 'Cerrar' }).click()
+  await page.getByRole('button', { name: 'Cerrar', exact: true }).click()
 
   // Volver a la demo deshaciendo.
   await page.keyboard.press('Control+z')

@@ -7,7 +7,7 @@
 
 import type { Clip, MediaAsset } from './types.ts'
 import type { DragPayload } from './dragPayload.ts'
-import { useStore, projectDuration, assetTicks } from './store.ts'
+import { useStore, projectDuration, assetTicks, uid } from './store.ts'
 import {
   makeAudioClip,
   makeEffectClip,
@@ -21,16 +21,33 @@ import { soundDuration } from '../audio/engine.ts'
 import { transport } from './transport.ts'
 import { findFreeStart } from '../core/time.ts'
 
-/** Where each kind of thing lands when the user has not aimed at a specific track. */
-const DEFAULT_TRACKS = {
-  media: 'v1',
-  overlay: 'v2',
-  effect: 'v3',
-  sound: 'a2',
-  music: 'a1',
-} as const
+/**
+ * Where each kind of thing lands when the user has not aimed at a specific track.
+ * Tracks are dynamic now, so the defaults are resolved by position, not by id:
+ * media goes to the bottom video track (the base plate), overlays to the one above
+ * it, effects to the top; sounds to the first audio track, music to the last.
+ */
+function defaultTrack(role: 'media' | 'overlay' | 'effect' | 'sound' | 'music'): string {
+  const tracks = useStore.getState().project.tracks
+  const video = tracks.filter((t) => t.kind === 'video')
+  const audio = tracks.filter((t) => t.kind === 'audio')
+  switch (role) {
+    case 'media':
+      return video[video.length - 1]?.id ?? tracks[0]?.id ?? 'v1'
+    case 'overlay':
+      return video[Math.max(0, video.length - 2)]?.id ?? video[0]?.id ?? 'v2'
+    case 'effect':
+      return video[0]?.id ?? 'v3'
+    case 'sound':
+      return audio[0]?.id ?? 'a2'
+    case 'music':
+      return audio[audio.length - 1]?.id ?? 'a1'
+  }
+}
 
 function trackKind(trackId: string): 'video' | 'audio' {
+  const track = useStore.getState().project.tracks.find((t) => t.id === trackId)
+  if (track) return track.kind
   return trackId.startsWith('a') ? 'audio' : 'video'
 }
 
@@ -113,8 +130,8 @@ export function addPayload(payload: DragPayload, trackId?: string, time?: number
           trackId && trackKind(trackId) === (isAudio ? 'audio' : 'video')
             ? trackId
             : isAudio
-              ? DEFAULT_TRACKS.music
-              : DEFAULT_TRACKS.media
+              ? defaultTrack('music')
+              : defaultTrack('media')
         const built = buildClipsFromAsset(asset, target, cursor, project.fps)
         const start = findFreeSlot(target, cursor, built[0].duration)
         built[0].start = start
@@ -128,7 +145,7 @@ export function addPayload(payload: DragPayload, trackId?: string, time?: number
     }
 
     case 'effect': {
-      const target = trackId && trackKind(trackId) === 'video' ? trackId : DEFAULT_TRACKS.effect
+      const target = trackId && trackKind(trackId) === 'video' ? trackId : defaultTrack('effect')
       const clip = makeEffectClip(payload.effectId, target, Math.max(0, at))
       store.addClip(clip)
       store.selectClip(clip.id)
@@ -136,7 +153,7 @@ export function addPayload(payload: DragPayload, trackId?: string, time?: number
     }
 
     case 'sound': {
-      const target = trackId && trackKind(trackId) === 'audio' ? trackId : DEFAULT_TRACKS.sound
+      const target = trackId && trackKind(trackId) === 'audio' ? trackId : defaultTrack('sound')
       const clip = makeAudioClip(payload.soundId, target, Math.max(0, at))
       clip.duration = soundDuration(clip)
       store.addClip(clip)
@@ -145,7 +162,7 @@ export function addPayload(payload: DragPayload, trackId?: string, time?: number
     }
 
     case 'text': {
-      const target = trackId && trackKind(trackId) === 'video' ? trackId : DEFAULT_TRACKS.overlay
+      const target = trackId && trackKind(trackId) === 'video' ? trackId : defaultTrack('overlay')
       const clip = makeTextClip(payload.presetId, payload.content, target, Math.max(0, at))
       store.addClip(clip)
       store.selectClip(clip.id)
@@ -164,6 +181,114 @@ export function addPayload(payload: DragPayload, trackId?: string, time?: number
   }
 }
 
+// ------------------------------------------------------------------ clipboard
+
+/**
+ * Internal clip clipboard. Module state, not the system clipboard: clips reference
+ * assets by id, so they only make sense inside the session that owns them.
+ */
+let clipClipboard: Clip[] = []
+
+export function copySelectedClips(): number {
+  const { project, selectedClipIds } = useStore.getState()
+  const clips = project.clips.filter((c) => selectedClipIds.includes(c.id))
+  if (clips.length === 0) return 0
+  // Deep-ish copy so later edits to the originals do not mutate the clipboard.
+  clipClipboard = clips.map((c) => JSON.parse(JSON.stringify(c)) as Clip)
+  return clips.length
+}
+
+export function cutSelectedClips(): number {
+  const count = copySelectedClips()
+  if (count > 0) {
+    useStore.getState().removeClips(useStore.getState().selectedClipIds)
+  }
+  return count
+}
+
+export function clipboardCount(): number {
+  return clipClipboard.length
+}
+
+/**
+ * Pastes at `atTime`, preserving the clips' relative layout. Every clip gets a new
+ * id; `effectSeed` is kept so a pasted effect is an exact copy, per the spec.
+ * Clips whose track no longer exists land on the first compatible track.
+ */
+export function pasteClips(atTime?: number): number {
+  if (clipClipboard.length === 0) return 0
+  const store = useStore.getState()
+  const { project } = store
+  const at = Math.max(0, atTime ?? transport.getTime())
+
+  const earliest = Math.min(...clipClipboard.map((c) => c.start))
+  const pasted = clipClipboard.map((c) => {
+    const trackExists = project.tracks.some((t) => t.id === c.trackId)
+    const isAudio = c.kind === 'audio'
+    const fallback = project.tracks.find((t) => t.kind === (isAudio ? 'audio' : 'video'))
+    return {
+      ...(JSON.parse(JSON.stringify(c)) as Clip),
+      id: uid('clip'),
+      start: at + (c.start - earliest),
+      trackId: trackExists ? c.trackId : (fallback?.id ?? c.trackId),
+    }
+  })
+
+  store.addClips(pasted)
+  store.selectClips(pasted.map((c) => c.id))
+  return pasted.length
+}
+
+/** Duplicates the selection in place, shifted right by its own span. */
+export function duplicateSelectedClips(): number {
+  const { project, selectedClipIds } = useStore.getState()
+  const clips = project.clips.filter((c) => selectedClipIds.includes(c.id))
+  if (clips.length === 0) return 0
+  const span = Math.max(...clips.map((c) => c.start + c.duration)) - Math.min(...clips.map((c) => c.start))
+  const copies = clips.map((c) => ({
+    ...(JSON.parse(JSON.stringify(c)) as Clip),
+    id: uid('clip'),
+    start: c.start + span,
+  }))
+  const store = useStore.getState()
+  store.addClips(copies)
+  store.selectClips(copies.map((c) => c.id))
+  return copies.length
+}
+
+/**
+ * Closes the gap under `time` on `trackId`: every clip after the gap slides left
+ * until the gap disappears. No-op when the playhead is over a clip.
+ */
+export function closeGapAt(trackId: string, time: number): boolean {
+  const store = useStore.getState()
+  const clips = store.project.clips
+    .filter((c) => c.trackId === trackId)
+    .sort((a, b) => a.start - b.start)
+
+  let gapStart = 0
+  let gapEnd = Infinity
+  for (const clip of clips) {
+    if (time >= clip.start && time < clip.start + clip.duration) return false
+    if (clip.start + clip.duration <= time) gapStart = Math.max(gapStart, clip.start + clip.duration)
+    if (clip.start > time) gapEnd = Math.min(gapEnd, clip.start)
+  }
+  if (!Number.isFinite(gapEnd) || gapEnd - gapStart < 1e-6) return false
+
+  const shift = gapEnd - gapStart
+  store.pushHistory()
+  useStore.setState((s) => ({
+    project: {
+      ...s.project,
+      clips: s.project.clips.map((c) =>
+        c.trackId === trackId && c.start >= gapEnd - 1e-9 ? { ...c, start: c.start - shift } : c,
+      ),
+      modifiedAt: Date.now(),
+    },
+  }))
+  return true
+}
+
 /** Adds every asset in the media bin selection to the timeline, in order. */
 export function addSelectedAssets() {
   const { selectedAssetIds, project } = useStore.getState()
@@ -177,7 +302,7 @@ export function addSelectedAssets() {
 export function appendAssetToTimeline(asset: MediaAsset) {
   const { project } = useStore.getState()
   const isAudio = asset.kind === 'audio'
-  const track = isAudio ? DEFAULT_TRACKS.music : DEFAULT_TRACKS.media
+  const track = isAudio ? defaultTrack('music') : defaultTrack('media')
   const end = project.clips
     .filter((c) => c.trackId === track)
     .reduce((max, c) => Math.max(max, c.start + c.duration), 0)

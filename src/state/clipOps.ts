@@ -15,6 +15,7 @@
 import type { Clip } from './types.ts'
 import { frameIndexAt, ticksDuration } from '../core/time.ts'
 import { avRange, sequenceRange, MIN_AV_SPAN, MIN_SEQUENCE_TICKS } from './sourceRange.ts'
+import { shiftKeyframeMap } from './keyframes.ts'
 
 /**
  * How much source the clip can reach.
@@ -83,6 +84,10 @@ export function trimClipLeft(
       sourceTickOffset: nextOffset,
       sourceTickDuration: nextSpan,
       followAsset: false,
+      // Keyframe times are clip-local: content cut from the head shifts them.
+      ...(clip.keyframes
+        ? { keyframes: shiftKeyframeMap(clip.keyframes, clip.duration - nextDuration) }
+        : {}),
     }
   }
 
@@ -113,6 +118,9 @@ export function trimClipLeft(
       sourceStartSec: nextStart,
       sourceSpanSec: nextSpan,
       followAsset: false,
+      ...(clip.keyframes
+        ? { keyframes: shiftKeyframeMap(clip.keyframes, clip.duration - nextDuration) }
+        : {}),
     }
   }
 
@@ -124,6 +132,9 @@ export function trimClipLeft(
   }
   if (clip.kind === 'effect') {
     patch.phaseOffsetSec = Math.max(0, (clip.phaseOffsetSec ?? 0) + delta)
+  }
+  if (clip.keyframes && delta > 0) {
+    patch.keyframes = shiftKeyframeMap(clip.keyframes, delta)
   }
   return patch
 }

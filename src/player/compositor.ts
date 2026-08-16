@@ -15,7 +15,7 @@
  * a timestamp needs, so export composes complete frames and playback can prefetch.
  */
 
-import type { Clip, Project } from '../state/types.ts'
+import type { Clip, Project, Transform } from '../state/types.ts'
 import {
   assetRegistry,
   ensureDecoded,
@@ -33,15 +33,18 @@ import {
   type EffectFrame,
 } from '../effects/renderers.ts'
 import { applyChromaKey, PREVIEW_KEY_MAX_DIMENSION } from '../ai-tools/chromaKey.ts'
+import { applyClipMask } from '../ai-tools/maskRenderer.ts'
+import { clipValue } from '../state/keyframes.ts'
 import { drawableSize, type DrawableSource } from '../media/drawable.ts'
 import { getVideoDecoder, type DecodedVideoFrame } from '../media/videoDecoder.ts'
 import { drawText } from '../text/presets.ts'
 import {
-  VIDEO_TRACK_ORDER,
   assetTicks,
   clipSourceSeconds,
   clipSourceTick,
   findAsset,
+  trackActive,
+  videoTracksBottomUp,
 } from '../state/store.ts'
 import { frameIndexAtTick } from '../core/time.ts'
 
@@ -124,14 +127,20 @@ function effectFrame(clip: Clip, time: number, w: number, h: number): EffectFram
   const local = time - clip.start + phase
   const total = clip.sourceDurationSec ?? clip.duration + phase
   const def = getEffect(clip.effectId)
+  const base = clip.params ?? {
+    intensity: 0.6,
+    size: 0.5,
+    color: '#5b8cff',
+    x: 0.5,
+    y: 0.5,
+    variant: def?.defaults.variant,
+  }
   return {
-    params: clip.params ?? {
-      intensity: 0.6,
-      size: 0.5,
-      color: '#5b8cff',
-      x: 0.5,
-      y: 0.5,
-      variant: def?.defaults.variant,
+    params: {
+      ...base,
+      // Animated effect parameters; times are clip-local (without the phase).
+      intensity: clipValue(clip, 'intensity', time - clip.start, base.intensity),
+      size: clipValue(clip, 'size', time - clip.start, base.size),
     },
     progress: Math.max(0, Math.min(1, local / Math.max(0.0001, total))),
     t: local,
@@ -145,19 +154,90 @@ function effectFrame(clip: Clip, time: number, w: number, h: number): EffectFram
 }
 
 /**
- * Draws a still/video frame into the content buffer honouring transform and chroma key.
- * Images are scaled to cover the frame, so imported photos of any aspect fill the
- * canvas instead of sitting inside letterbox bars.
+ * The transform a clip actually shows at `localTime`: static values overridden by
+ * keyframes, plus the motion-tracking offset when a trajectory drives the transform.
+ */
+export function effectiveTransform(
+  project: Project,
+  clip: Clip,
+  localTime: number,
+): Required<Pick<Transform, 'x' | 'y' | 'scale' | 'rotation' | 'opacity'>> &
+  Pick<Transform, 'scaleX' | 'scaleY' | 'flipH' | 'flipV'> {
+  const t = clip.transform ?? { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 }
+  let x = clipValue(clip, 'x', localTime, t.x)
+  let y = clipValue(clip, 'y', localTime, t.y)
+
+  const track = clip.motionTrack
+  if (track?.enabled && track.applyTo === 'transform' && track.points.length > 0) {
+    const offset = motionOffsetAt(project, clip, localTime)
+    x += offset.dx
+    y += offset.dy
+  }
+
+  return {
+    x,
+    y,
+    scale: clipValue(clip, 'scale', localTime, t.scale),
+    rotation: clipValue(clip, 'rotation', localTime, t.rotation),
+    opacity: clipValue(clip, 'opacity', localTime, t.opacity),
+    scaleX: t.scaleX,
+    scaleY: t.scaleY,
+    flipH: t.flipH,
+    flipV: t.flipV,
+  }
+}
+
+/**
+ * Motion-tracking offset at `localTime`, in project pixels. Points are stored per
+ * source tick with normalised media deltas; gaps interpolate linearly.
+ */
+export function motionOffsetAt(
+  project: Project,
+  clip: Clip,
+  localTime: number,
+): { dx: number; dy: number } {
+  const track = clip.motionTrack
+  if (!track || track.points.length === 0) return { dx: 0, dy: 0 }
+
+  const asset = findAsset(project, clip.assetId)
+  const tick =
+    clip.kind === 'video'
+      ? Math.round(videoSourceTime(project, clip, localTime) * (clip.fps ?? project.fps))
+      : clipSourceTick(clip, Math.max(0, localTime), assetTicks(asset))
+
+  const pts = track.points
+  let a = pts[0]
+  let b = pts[pts.length - 1]
+  for (let i = 0; i < pts.length; i++) {
+    if (pts[i].tick <= tick) a = pts[i]
+    if (pts[i].tick >= tick) {
+      b = pts[i]
+      break
+    }
+  }
+  const span = b.tick - a.tick
+  const f = span <= 0 ? 0 : Math.max(0, Math.min(1, (tick - a.tick) / span))
+  const dx = a.dx + (b.dx - a.dx) * f
+  const dy = a.dy + (b.dy - a.dy) * f
+  // Normalised media deltas → project pixels (media covers the frame by default).
+  return { dx: dx * project.width, dy: dy * project.height }
+}
+
+/**
+ * Draws a still/video frame into the content buffer honouring crop, fit mode,
+ * transform (static + keyframed), flip, chroma key and mask.
  */
 function drawMedia(
   ctx: CanvasRenderingContext2D,
+  project: Project,
   clip: Clip,
   source: DrawableSource,
-  projW: number,
-  projH: number,
+  localTime: number,
   cacheKey: string,
   keyMaxDimension: number,
 ) {
+  const projW = project.width
+  const projH = project.height
   let drawable: DrawableSource = source
 
   if (clip.chroma?.enabled) {
@@ -169,20 +249,46 @@ function drawMedia(
     if (keyed) drawable = keyed
   }
 
-  const { w: sw, h: sh } = drawableSize(drawable)
-  if (!sw || !sh) return
+  if (clip.mask?.enabled) {
+    const masked = applyClipMask(drawable, clip, cacheKey)
+    if (masked) drawable = masked
+  }
 
-  const t = clip.transform ?? { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 }
-  const cover = Math.max(projW / sw, projH / sh)
-  const scale = cover * t.scale
-  const dw = sw * scale
-  const dh = sh * scale
+  const natural = drawableSize(drawable)
+  if (!natural.w || !natural.h) return
+
+  // Source crop (normalised) selects which pixels leave the medium.
+  const crop = clip.crop
+  const sx = crop ? Math.max(0, Math.min(1, crop.x)) * natural.w : 0
+  const sy = crop ? Math.max(0, Math.min(1, crop.y)) * natural.h : 0
+  const sw = crop ? Math.max(0.01, Math.min(1 - crop.x, crop.w)) * natural.w : natural.w
+  const sh = crop ? Math.max(0.01, Math.min(1 - crop.y, crop.h)) * natural.h : natural.h
+
+  const t = effectiveTransform(project, clip, localTime)
+
+  // Fit: how the (cropped) medium maps into the project frame before user scaling.
+  const fit = clip.fitMode ?? 'cover'
+  let baseW: number
+  let baseH: number
+  if (fit === 'stretch') {
+    baseW = projW
+    baseH = projH
+  } else {
+    const factor =
+      fit === 'contain' ? Math.min(projW / sw, projH / sh) : Math.max(projW / sw, projH / sh)
+    baseW = sw * factor
+    baseH = sh * factor
+  }
+
+  const dw = baseW * t.scale * (t.scaleX ?? 1)
+  const dh = baseH * t.scale * (t.scaleY ?? 1)
 
   ctx.save()
   ctx.globalAlpha = Math.max(0, Math.min(1, t.opacity))
   ctx.translate(projW / 2 + t.x, projH / 2 + t.y)
   if (t.rotation) ctx.rotate((t.rotation * Math.PI) / 180)
-  ctx.drawImage(drawable as CanvasImageSource, -dw / 2, -dh / 2, dw, dh)
+  if (t.flipH || t.flipV) ctx.scale(t.flipH ? -1 : 1, t.flipV ? -1 : 1)
+  ctx.drawImage(drawable as CanvasImageSource, sx, sy, sw, sh, -dw / 2, -dh / 2, dw, dh)
   ctx.restore()
 }
 
@@ -342,20 +448,19 @@ export function renderFrame(
   cctx.globalCompositeOperation = 'source-over'
   cctx.globalAlpha = 1
 
-  // Bottom-up: VIDEO 1 is the base plate, VIDEO 3 composites last.
-  for (const trackId of VIDEO_TRACK_ORDER) {
-    const track = project.tracks.find((t) => t.id === trackId)
-    if (!track || track.hidden) continue
+  // Bottom-up: the last video track in the list is the base plate.
+  for (const track of videoTracksBottomUp(project)) {
+    if (!trackActive(project, track)) continue
 
     for (const clip of active) {
-      if (clip.trackId !== trackId) continue
+      if (clip.trackId !== track.id) continue
       const local = time - clip.start
 
       if (clip.kind === 'sequence' || clip.kind === 'image') {
         const { frame, frameKey } = resolveSequenceFrame(project, clip, local)
         // Chroma cache key = clip + concrete source frame; parameter changes are
         // detected inside applyChromaKey via the settings signature.
-        if (frame) drawMedia(cctx, clip, frame, w, h, `${clip.id}:${frameKey}`, keyMax)
+        if (frame) drawMedia(cctx, project, clip, frame, local, `${clip.id}:${frameKey}`, keyMax)
       } else if (clip.kind === 'video') {
         const sourceTime = videoSourceTime(project, clip, local)
         // Preferred path: the per-asset decoder, which lets two clips of the same
@@ -365,10 +470,10 @@ export function renderFrame(
         if (decoded) {
           drawMedia(
             cctx,
+            project,
             clip,
             decoded.canvas,
-            w,
-            h,
+            local,
             `${clip.id}:d${Math.round(decoded.timestamp * 1000)}`,
             keyMax,
           )
@@ -380,7 +485,7 @@ export function renderFrame(
               // Keying a video re-reads pixels whenever the displayed frame changes:
               // the key advances with currentTime instead of freezing on frame one.
               const frameKey = `v${Math.round(video.currentTime * 1000)}`
-              drawMedia(cctx, clip, video, w, h, `${clip.id}:${frameKey}`, keyMax)
+              drawMedia(cctx, project, clip, video, local, `${clip.id}:${frameKey}`, keyMax)
             }
           }
         }

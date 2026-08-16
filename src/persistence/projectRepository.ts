@@ -227,13 +227,14 @@ export function parseProjectRow(json: string): Project | null {
 /** Brings any historical project shape up to the current schema, or rejects it. */
 export function migrateProject(raw: unknown): Project | null {
   if (!raw || typeof raw !== 'object') return null
-  const p = raw as Partial<Project> & { clips?: unknown; tracks?: unknown }
+  const p = raw as Partial<Project> & { clips?: unknown; tracks?: unknown; markers?: unknown }
   if (!Array.isArray(p.clips) || !Array.isArray(p.tracks)) return null
 
   const version = typeof p.schemaVersion === 'number' ? p.schemaVersion : 1
   if (version > PROJECT_SCHEMA_VERSION) return null
 
   // v1 → v2: no id/assets/timestamps; assets lived outside the project.
+  // v2 → v3: markers and the in/out work area are new and default to absent.
   const migrated: Project = {
     id: typeof p.id === 'string' ? p.id : `proj_${Math.random().toString(36).slice(2, 10)}`,
     schemaVersion: PROJECT_SCHEMA_VERSION,
@@ -244,6 +245,10 @@ export function migrateProject(raw: unknown): Project | null {
     tracks: p.tracks as Project['tracks'],
     clips: p.clips as Project['clips'],
     assets: Array.isArray(p.assets) ? (p.assets as MediaAsset[]) : [],
+    markers: Array.isArray(p.markers) ? (p.markers as Project['markers']) : undefined,
+    inPoint: typeof p.inPoint === 'number' && Number.isFinite(p.inPoint) ? p.inPoint : undefined,
+    outPoint:
+      typeof p.outPoint === 'number' && Number.isFinite(p.outPoint) ? p.outPoint : undefined,
     createdAt: typeof p.createdAt === 'number' ? p.createdAt : Date.now(),
     modifiedAt: typeof p.modifiedAt === 'number' ? p.modifiedAt : Date.now(),
   }

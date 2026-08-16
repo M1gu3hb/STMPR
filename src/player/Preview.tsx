@@ -13,6 +13,7 @@ import { transport, useIsPlaying, useTime } from '../state/transport.ts'
 import { formatTimecode } from '../ui/primitives'
 import { handleCanvasPick, useEyedropperActive } from './eyedropper.ts'
 import { seekTo, stepFrames, togglePlayback, usePlaybackEngine } from './useEngine.ts'
+import { TransformOverlay } from './TransformOverlay'
 
 function TimeReadout() {
   const time = useTime()
@@ -135,6 +136,8 @@ export function Preview() {
             }}
             className={`h-full w-full ${pickingColor ? 'cursor-crosshair' : ''}`}
           />
+          {/* On-canvas transform handles for the selected visual clip. */}
+          <TransformOverlay canvasRef={canvasRef} disabled={pickingColor} />
           {pickingColor && (
             <div className="pointer-events-none absolute inset-x-0 top-2 flex justify-center">
               <span className="rounded-md bg-black/70 px-2.5 py-1 text-[11px] text-white">

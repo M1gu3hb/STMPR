@@ -9,7 +9,14 @@
 
 import type { Project } from '../state/types.ts'
 import { assetRegistry } from '../media/assetRegistry.ts'
-import { audibleClips, ensureLibrarySound, getAudioContext } from '../audio/engine.ts'
+import { getAudioContext, processedBufferForClip } from '../audio/engine.ts'
+import {
+  audibleClips,
+  curveIsFlat,
+  sampleGainCurve,
+  samplePanCurve,
+  voiceIntervals,
+} from '../audio/mixGraph.ts'
 import { embeddedAudioKey, ensureEmbeddedAudio } from '../media/videoDecoder.ts'
 import { computePeaks } from '../media/assetRegistry.ts'
 
@@ -50,29 +57,28 @@ export async function renderAudioMix(
   const length = Math.max(1, Math.ceil(duration * sampleRate))
   const ctx = new OfflineAudioContext(2, length, sampleRate)
 
-  // Gentle master compression guards against clipping when effects stack.
+  // Same clipping protection as the live master bus, so preview loudness and the
+  // exported file match.
   const master = ctx.createDynamicsCompressor()
   master.threshold.value = -6
-  master.ratio.value = 4
+  master.ratio.value = 12
+  master.attack.value = 0.002
+  master.release.value = 0.16
   master.connect(ctx.destination)
 
+  const intervals = voiceIntervals(project)
   let scheduled = 0
   for (const clip of clips) {
     const buffer =
       clip.kind === 'video'
         ? assetRegistry.getAudio(embeddedAudioKey(clip.assetId ?? ''))
-        : clip.soundId
-          ? ensureLibrarySound(clip.soundId)
-          : assetRegistry.getAudio(clip.assetId)
+        : await processedBufferForClip(clip)
     if (!buffer) continue
 
     const startAt = Math.max(0, clip.start)
     const playDuration = Math.min(clip.duration, duration - startAt)
     if (playDuration <= 0.01) continue
 
-    const volume = clip.volume ?? 1
-    const fadeIn = clip.fadeIn ?? 0
-    const fadeOut = clip.fadeOut ?? 0
     const sourceBase = Math.max(0, clip.sourceStartSec ?? 0)
 
     const source = ctx.createBufferSource()
@@ -84,21 +90,28 @@ export async function renderAudioMix(
     }
     if (clip.kind === 'video') source.playbackRate.value = clip.speed ?? 1
 
+    // Identical envelope arithmetic to the live engine: keyframes, fades, track
+    // gain/pan and ducking all come from the shared mixGraph samplers.
+    const window = { playOffset: 0, playDuration }
     const gain = ctx.createGain()
-    if (fadeIn > 0) {
-      gain.gain.setValueAtTime(0.0001, startAt)
-      gain.gain.linearRampToValueAtTime(volume, startAt + Math.min(fadeIn, playDuration))
+    const gainCurve = sampleGainCurve(project, clip, window, intervals)
+    if (curveIsFlat(gainCurve)) {
+      gain.gain.setValueAtTime(gainCurve[0], startAt)
     } else {
-      gain.gain.setValueAtTime(volume, startAt)
+      gain.gain.setValueCurveAtTime(gainCurve, startAt, playDuration)
     }
-    if (fadeOut > 0) {
-      const fadeStart = startAt + Math.max(0, playDuration - fadeOut)
-      gain.gain.setValueAtTime(volume, fadeStart)
-      gain.gain.linearRampToValueAtTime(0.0001, startAt + playDuration)
+
+    const panner = ctx.createStereoPanner()
+    const panCurve = samplePanCurve(project, clip, window)
+    if (curveIsFlat(panCurve)) {
+      panner.pan.setValueAtTime(panCurve[0], startAt)
+    } else {
+      panner.pan.setValueCurveAtTime(panCurve, startAt, playDuration)
     }
 
     source.connect(gain)
-    gain.connect(master)
+    gain.connect(panner)
+    panner.connect(master)
     const offsetInSource = clip.loop
       ? Math.min(sourceBase % buffer.duration, Math.max(0, buffer.duration - 0.01))
       : Math.min(sourceBase, Math.max(0, buffer.duration - 0.01))

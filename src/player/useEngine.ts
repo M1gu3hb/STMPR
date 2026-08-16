@@ -72,9 +72,28 @@ export function usePlaybackEngine(canvasRef: React.RefObject<HTMLCanvasElement |
       if (playing) {
         const elapsed = (performance.now() - playStartRef.current.wall) / 1000
         const next = playStartRef.current.time + elapsed
-        if (next >= duration) {
-          transport.setTime(duration)
-          transport.setPlaying(false)
+
+        // Loop playback: wrap inside the work area (in/out) when set, else the
+        // whole film. Audio is rescheduled from the loop start on each wrap.
+        const loop = state.loopPlayback
+        const loopStart = project.inPoint ?? 0
+        const loopEnd = Math.min(project.outPoint ?? duration, duration)
+
+        if (loop && loopEnd > loopStart + 0.05 && next >= loopEnd) {
+          playStartRef.current = { wall: performance.now(), time: loopStart }
+          transport.setTime(loopStart)
+          stopAllAudio()
+          scheduleProject(project, loopStart)
+        } else if (next >= duration) {
+          if (loop && duration > 0.05) {
+            playStartRef.current = { wall: performance.now(), time: 0 }
+            transport.setTime(0)
+            stopAllAudio()
+            scheduleProject(project, 0)
+          } else {
+            transport.setTime(duration)
+            transport.setPlaying(false)
+          }
         } else {
           transport.setTime(next)
           // Keep the next second of stills warm so playback never shows holes.

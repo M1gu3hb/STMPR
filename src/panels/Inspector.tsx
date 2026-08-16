@@ -11,6 +11,10 @@ import { TEXT_FONTS } from '../text/presets.ts'
 import { DEFAULT_TRANSFORM } from '../state/factories.ts'
 import { resizeClipRight } from '../state/clipOps.ts'
 import { ColorField, EmptyHint, SectionTitle, Segmented, Slider, Toggle } from '../ui/primitives'
+import { KeyDiamond, KeyframeList, localPlayhead } from './KeyframePanel'
+import { clipValue, upsertKeyframe, type KeyframeProp } from '../state/keyframes.ts'
+import { DEFAULT_VOICE_FX, VOICE_FX_PRESETS } from '../audio/voiceFx.ts'
+import type { FitMode } from '../state/types.ts'
 import type { Clip } from '../state/types.ts'
 
 function Group({ title, children }: { title: string; children: React.ReactNode }) {
@@ -32,6 +36,21 @@ function MediaProperties({ clip }: { clip: Clip }) {
   const transform = clip.transform ?? DEFAULT_TRANSFORM
   const patch = (next: Partial<typeof transform>) =>
     updateClip(clip.id, { transform: { ...transform, ...next } })
+
+  /**
+   * Once a property is keyframed, its slider edits the keyframe at the playhead
+   * instead of the (now-shadowed) static value — the rule every animation UI uses.
+   */
+  const setAnimatable = (prop: KeyframeProp, value: number, staticWrite: () => void) => {
+    const kfs = clip.keyframes?.[prop]
+    if (kfs && kfs.length > 0) {
+      updateClip(clip.id, {
+        keyframes: { ...clip.keyframes, [prop]: upsertKeyframe(kfs, localPlayhead(clip), value) },
+      })
+    } else {
+      staticWrite()
+    }
+  }
 
   const ticks = assetTicks(findAsset(project, clip.assetId))
   const remainingTicks = Math.max(0, ticks - Math.floor(clip.sourceTickOffset ?? 0))
@@ -59,7 +78,7 @@ function MediaProperties({ clip }: { clip: Clip }) {
           step={1}
           value={transform.x}
           onCommit={pushHistory}
-          onChange={(x) => patch({ x })}
+          onChange={(x) => setAnimatable('x', x, () => patch({ x }))}
           format={(v) => `${Math.round(v)} px`}
         />
         <Slider
@@ -69,7 +88,7 @@ function MediaProperties({ clip }: { clip: Clip }) {
           step={1}
           value={transform.y}
           onCommit={pushHistory}
-          onChange={(y) => patch({ y })}
+          onChange={(y) => setAnimatable('y', y, () => patch({ y }))}
           format={(v) => `${Math.round(v)} px`}
         />
         <Slider
@@ -78,7 +97,7 @@ function MediaProperties({ clip }: { clip: Clip }) {
           max={3}
           value={transform.scale}
           onCommit={pushHistory}
-          onChange={(scale) => patch({ scale })}
+          onChange={(scale) => setAnimatable('scale', scale, () => patch({ scale }))}
           format={(v) => `${Math.round(v * 100)}%`}
         />
         <Slider
@@ -88,7 +107,7 @@ function MediaProperties({ clip }: { clip: Clip }) {
           step={1}
           value={transform.rotation}
           onCommit={pushHistory}
-          onChange={(rotation) => patch({ rotation })}
+          onChange={(rotation) => setAnimatable('rotation', rotation, () => patch({ rotation }))}
           format={(v) => `${Math.round(v)}°`}
         />
         <Slider
@@ -97,7 +116,136 @@ function MediaProperties({ clip }: { clip: Clip }) {
           max={1}
           value={transform.opacity}
           onCommit={pushHistory}
-          onChange={(opacity) => patch({ opacity })}
+          onChange={(opacity) => setAnimatable('opacity', opacity, () => patch({ opacity }))}
+          format={(v) => `${Math.round(v * 100)}%`}
+        />
+
+        {/* One diamond per animatable property: records a keyframe at the playhead. */}
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] text-ink-faint">Animar:</span>
+          <KeyDiamond clip={clip} prop="x" currentValue={clipValue(clip, 'x', localPlayhead(clip), transform.x)} />
+          <span className="text-[9px] text-ink-faint">X</span>
+          <KeyDiamond clip={clip} prop="y" currentValue={clipValue(clip, 'y', localPlayhead(clip), transform.y)} />
+          <span className="text-[9px] text-ink-faint">Y</span>
+          <KeyDiamond clip={clip} prop="scale" currentValue={clipValue(clip, 'scale', localPlayhead(clip), transform.scale)} />
+          <span className="text-[9px] text-ink-faint">Esc</span>
+          <KeyDiamond clip={clip} prop="rotation" currentValue={clipValue(clip, 'rotation', localPlayhead(clip), transform.rotation)} />
+          <span className="text-[9px] text-ink-faint">Rot</span>
+          <KeyDiamond clip={clip} prop="opacity" currentValue={clipValue(clip, 'opacity', localPlayhead(clip), transform.opacity)} />
+          <span className="text-[9px] text-ink-faint">Op</span>
+        </div>
+      </Group>
+
+      <Group title="Encaje y volteo">
+        <Segmented
+          size="sm"
+          value={clip.fitMode ?? 'cover'}
+          onChange={(fitMode) => {
+            pushHistory()
+            updateClip(clip.id, { fitMode: fitMode as FitMode })
+          }}
+          options={[
+            { value: 'cover', label: 'Cubrir' },
+            { value: 'contain', label: 'Contener' },
+            { value: 'stretch', label: 'Estirar' },
+          ]}
+        />
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              pushHistory()
+              patch({ flipH: !transform.flipH })
+            }}
+            className={[
+              'flex-1 rounded-lg border px-2 py-1.5 text-[10.5px] font-medium transition',
+              transform.flipH
+                ? 'border-accent bg-accent/15 text-accent-soft'
+                : 'border-line text-ink-dim hover:border-accent/50',
+            ].join(' ')}
+          >
+            Voltear H
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              pushHistory()
+              patch({ flipV: !transform.flipV })
+            }}
+            className={[
+              'flex-1 rounded-lg border px-2 py-1.5 text-[10.5px] font-medium transition',
+              transform.flipV
+                ? 'border-accent bg-accent/15 text-accent-soft'
+                : 'border-line text-ink-dim hover:border-accent/50',
+            ].join(' ')}
+          >
+            Voltear V
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              pushHistory()
+              updateClip(clip.id, {
+                transform: { ...DEFAULT_TRANSFORM },
+                fitMode: 'cover',
+                crop: undefined,
+              })
+            }}
+            title="Restablecer transformación, encaje y recorte"
+            className="flex-1 rounded-lg border border-line px-2 py-1.5 text-[10.5px] font-medium text-ink-dim transition hover:border-red-400/50 hover:text-red-300"
+          >
+            Reset
+          </button>
+        </div>
+      </Group>
+
+      <Group title="Recorte de fuente">
+        <Slider
+          label="Izquierda"
+          min={0}
+          max={0.45}
+          value={clip.crop?.x ?? 0}
+          onCommit={pushHistory}
+          onChange={(x) => {
+            const crop = clip.crop ?? { x: 0, y: 0, w: 1, h: 1 }
+            updateClip(clip.id, { crop: { ...crop, x, w: Math.min(crop.w, 1 - x) } })
+          }}
+          format={(v) => `${Math.round(v * 100)}%`}
+        />
+        <Slider
+          label="Arriba"
+          min={0}
+          max={0.45}
+          value={clip.crop?.y ?? 0}
+          onCommit={pushHistory}
+          onChange={(y) => {
+            const crop = clip.crop ?? { x: 0, y: 0, w: 1, h: 1 }
+            updateClip(clip.id, { crop: { ...crop, y, h: Math.min(crop.h, 1 - y) } })
+          }}
+          format={(v) => `${Math.round(v * 100)}%`}
+        />
+        <Slider
+          label="Ancho"
+          min={0.1}
+          max={1}
+          value={clip.crop?.w ?? 1}
+          onCommit={pushHistory}
+          onChange={(w) => {
+            const crop = clip.crop ?? { x: 0, y: 0, w: 1, h: 1 }
+            updateClip(clip.id, { crop: { ...crop, w: Math.min(w, 1 - crop.x) } })
+          }}
+          format={(v) => `${Math.round(v * 100)}%`}
+        />
+        <Slider
+          label="Alto"
+          min={0.1}
+          max={1}
+          value={clip.crop?.h ?? 1}
+          onCommit={pushHistory}
+          onChange={(h) => {
+            const crop = clip.crop ?? { x: 0, y: 0, w: 1, h: 1 }
+            updateClip(clip.id, { crop: { ...crop, h: Math.min(h, 1 - crop.y) } })
+          }}
           format={(v) => `${Math.round(v * 100)}%`}
         />
       </Group>
@@ -156,7 +304,7 @@ function MediaProperties({ clip }: { clip: Clip }) {
             max={1.5}
             value={clip.volume ?? 1}
             onCommit={pushHistory}
-            onChange={(volume) => updateClip(clip.id, { volume })}
+            onChange={(volume) => setAnimatable('volume', volume, () => updateClip(clip.id, { volume }))}
             format={(v) => `${Math.round(v * 100)}%`}
           />
           {(clip.speed ?? 1) !== 1 && (
@@ -182,6 +330,17 @@ function EffectProperties({ clip }: { clip: Clip }) {
     updateClip(clip.id, { params: { ...params, ...next } })
   const has = (control: string) => def.controls.includes(control as never)
 
+  const setAnimatable = (prop: KeyframeProp, value: number, staticWrite: () => void) => {
+    const kfs = clip.keyframes?.[prop]
+    if (kfs && kfs.length > 0) {
+      updateClip(clip.id, {
+        keyframes: { ...clip.keyframes, [prop]: upsertKeyframe(kfs, localPlayhead(clip), value) },
+      })
+    } else {
+      staticWrite()
+    }
+  }
+
   return (
     <>
       <Group title={`${def.icon} ${def.name}`}>
@@ -200,27 +359,37 @@ function EffectProperties({ clip }: { clip: Clip }) {
         )}
 
         {has('intensity') && (
-          <Slider
-            label="Intensidad"
-            min={0}
-            max={1}
-            value={params.intensity}
-            onCommit={pushHistory}
-            onChange={(intensity) => patch({ intensity })}
-            format={(v) => `${Math.round(v * 100)}%`}
-          />
+          <div className="flex items-end gap-1.5">
+            <div className="min-w-0 flex-1">
+              <Slider
+                label="Intensidad"
+                min={0}
+                max={1}
+                value={params.intensity}
+                onCommit={pushHistory}
+                onChange={(intensity) => setAnimatable('intensity', intensity, () => patch({ intensity }))}
+                format={(v) => `${Math.round(v * 100)}%`}
+              />
+            </div>
+            <KeyDiamond clip={clip} prop="intensity" currentValue={clipValue(clip, 'intensity', localPlayhead(clip), params.intensity)} />
+          </div>
         )}
 
         {has('size') && (
-          <Slider
-            label="Tamaño"
-            min={0.05}
-            max={1}
-            value={params.size}
-            onCommit={pushHistory}
-            onChange={(size) => patch({ size })}
-            format={(v) => `${Math.round(v * 100)}%`}
-          />
+          <div className="flex items-end gap-1.5">
+            <div className="min-w-0 flex-1">
+              <Slider
+                label="Tamaño"
+                min={0.05}
+                max={1}
+                value={params.size}
+                onCommit={pushHistory}
+                onChange={(size) => setAnimatable('size', size, () => patch({ size }))}
+                format={(v) => `${Math.round(v * 100)}%`}
+              />
+            </div>
+            <KeyDiamond clip={clip} prop="size" currentValue={clipValue(clip, 'size', localPlayhead(clip), params.size)} />
+          </div>
         )}
 
         {has('color') && (
@@ -358,16 +527,60 @@ function AudioProperties({ clip }: { clip: Clip }) {
   const updateClip = useStore((s) => s.updateClip)
   const pushHistory = useStore((s) => s.pushHistory)
 
+  const fx = clip.voiceFx ?? DEFAULT_VOICE_FX
+  const patchFx = (next: Partial<typeof fx>) =>
+    updateClip(clip.id, { voiceFx: { ...fx, ...next } })
+
+  const setAnimatable = (prop: KeyframeProp, value: number, staticWrite: () => void) => {
+    const kfs = clip.keyframes?.[prop]
+    if (kfs && kfs.length > 0) {
+      updateClip(clip.id, {
+        keyframes: { ...clip.keyframes, [prop]: upsertKeyframe(kfs, localPlayhead(clip), value) },
+      })
+    } else {
+      staticWrite()
+    }
+  }
+
   return (
+    <>
     <Group title="Audio">
-      <Slider
-        label="Volumen"
-        min={0}
-        max={1.5}
-        value={clip.volume ?? 1}
-        onCommit={pushHistory}
-        onChange={(volume) => updateClip(clip.id, { volume })}
-        format={(v) => `${Math.round(v * 100)}%`}
+      <div className="flex items-end gap-1.5">
+        <div className="min-w-0 flex-1">
+          <Slider
+            label="Volumen"
+            min={0}
+            max={1.5}
+            value={clip.volume ?? 1}
+            onCommit={pushHistory}
+            onChange={(volume) => updateClip(clip.id, { volume })}
+            format={(v) => `${Math.round(v * 100)}%`}
+          />
+        </div>
+        <KeyDiamond clip={clip} prop="volume" currentValue={clipValue(clip, 'volume', localPlayhead(clip), clip.volume ?? 1)} />
+      </div>
+      <div className="flex items-end gap-1.5">
+        <div className="min-w-0 flex-1">
+          <Slider
+            label="Pan"
+            min={-1}
+            max={1}
+            step={0.05}
+            value={clip.pan ?? 0}
+            onCommit={pushHistory}
+            onChange={(pan) => setAnimatable('pan', pan, () => updateClip(clip.id, { pan }))}
+            format={(v) => (v === 0 ? 'C' : v < 0 ? `${Math.round(-v * 100)}% I` : `${Math.round(v * 100)}% D`)}
+          />
+        </div>
+        <KeyDiamond clip={clip} prop="pan" currentValue={clipValue(clip, 'pan', localPlayhead(clip), clip.pan ?? 0)} />
+      </div>
+      <Toggle
+        checked={clip.loop === true}
+        onChange={(loop) => {
+          pushHistory()
+          updateClip(clip.id, { loop })
+        }}
+        label={clip.loop ? 'Bucle activado' : 'Bucle desactivado'}
       />
       <Slider
         label="Fade in"
@@ -403,6 +616,94 @@ function AudioProperties({ clip }: { clip: Clip }) {
         Los cambios de volumen y fades se escuchan al volver a reproducir.
       </p>
     </Group>
+
+    {!clip.soundId && (
+      <Group title="Efectos de voz">
+        <Toggle
+          checked={fx.enabled}
+          onChange={(enabled) => {
+            pushHistory()
+            patchFx({ enabled })
+          }}
+          label={fx.enabled ? 'Cadena de voz activada' : 'Cadena de voz desactivada'}
+        />
+        <Segmented
+          size="sm"
+          value={fx.preset}
+          onChange={(preset) => {
+            pushHistory()
+            updateClip(clip.id, {
+              voiceFx: {
+                ...DEFAULT_VOICE_FX,
+                ...(VOICE_FX_PRESETS[preset] ?? {}),
+                preset,
+                enabled: true,
+              },
+            })
+          }}
+          options={[
+            { value: 'original', label: 'Original' },
+            { value: 'robot', label: 'Robot' },
+            { value: 'radio', label: 'Radio' },
+            { value: 'monstruo', label: 'Monstruo' },
+          ]}
+        />
+        <div className={fx.enabled ? 'flex flex-col gap-3' : 'pointer-events-none flex flex-col gap-3 opacity-40'}>
+          <Slider
+            label="Tono (semitonos)"
+            min={-12}
+            max={12}
+            step={1}
+            value={fx.pitchSemitones}
+            onCommit={pushHistory}
+            onChange={(pitchSemitones) => patchFx({ pitchSemitones, preset: 'custom' })}
+            format={(v) => `${v > 0 ? '+' : ''}${Math.round(v)}`}
+          />
+          <Slider
+            label="Distorsión"
+            min={0}
+            max={1}
+            value={fx.distortion}
+            onCommit={pushHistory}
+            onChange={(distortion) => patchFx({ distortion, preset: 'custom' })}
+            format={(v) => `${Math.round(v * 100)}%`}
+          />
+          <Slider
+            label="Eco (delay)"
+            min={0}
+            max={1}
+            value={fx.delayMix}
+            onCommit={pushHistory}
+            onChange={(delayMix) => patchFx({ delayMix, preset: 'custom' })}
+            format={(v) => `${Math.round(v * 100)}%`}
+          />
+          <Slider
+            label="Reverb"
+            min={0}
+            max={1}
+            value={fx.reverbMix}
+            onCommit={pushHistory}
+            onChange={(reverbMix) => patchFx({ reverbMix, preset: 'custom' })}
+            format={(v) => `${Math.round(v * 100)}%`}
+          />
+          <Slider
+            label="Puerta de ruido"
+            min={-60}
+            max={0}
+            step={1}
+            value={fx.gateThresholdDb}
+            onCommit={pushHistory}
+            onChange={(gateThresholdDb) => patchFx({ gateThresholdDb, preset: 'custom' })}
+            format={(v) => (v >= 0 ? 'off' : `${Math.round(v)} dB`)}
+          />
+        </div>
+        <p className="text-[10.5px] leading-relaxed text-ink-faint">
+          La cadena se pre-procesa una vez y suena idéntica en la vista previa y en el
+          archivo exportado.
+        </p>
+      </Group>
+    )}
+    </>
   )
 }
 
@@ -454,6 +755,7 @@ export function Inspector() {
           {clip.kind === 'effect' && <EffectProperties clip={clip} />}
           {clip.kind === 'text' && <TextProperties clip={clip} />}
           {clip.kind === 'audio' && <AudioProperties clip={clip} />}
+          <KeyframeList clip={clip} />
         </div>
       )}
     </aside>
