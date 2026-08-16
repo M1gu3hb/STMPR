@@ -100,11 +100,20 @@ test('un .stmpr corrupto se rechaza con un error y no reemplaza el proyecto abie
   const before = await projectSummary(page)
   const archive = await exportArchive(page)
 
-  // Corromper el interior del archivo: un byte a mitad del payload comprimido.
-  // Debe fallar por CRC del zip o por la suma SHA-256 del manifiesto — nunca pasar.
+  // Corromper el interior del archivo. Un único byte en len/2 resultó ser una
+  // lotería: según cómo caigan los offsets (los uids del manifiesto varían de
+  // tamaño), puede aterrizar en metadatos redundantes del zip (cabeceras locales
+  // que el lector nunca re-valida porque navega por el directorio central) y el
+  // archivo importa con los datos intactos. Se reparten 32 flips por la mitad
+  // central para garantizar que al menos uno cae en payload verificado — debe
+  // fallar por CRC del zip o por la suma SHA-256 del manifiesto, nunca pasar.
   const corrupted = Buffer.from(archive)
-  const target = Math.floor(corrupted.length / 2)
-  corrupted[target] = corrupted[target] ^ 0xff
+  const from = Math.floor(corrupted.length * 0.3)
+  const to = Math.floor(corrupted.length * 0.7)
+  for (let i = 0; i < 32; i++) {
+    const target = from + Math.floor(((to - from) * i) / 32)
+    corrupted[target] = corrupted[target] ^ 0xff
+  }
 
   await page.locator('input[type="file"][accept=".stmpr,application/zip"]').setInputFiles({
     name: 'corrupto.stmpr',

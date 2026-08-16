@@ -420,9 +420,14 @@ export function importStmpr(
         check()
         const oldId = entry.filename.slice('blobs/'.length)
         const declared = declaredByPath.get(entry.filename)
-        const blob = await entry.getData(
-          new BlobWriter(declared?.mime || 'application/octet-stream'),
-        )
+        let blob: Blob
+        try {
+          blob = await entry.getData(new BlobWriter(declared?.mime || 'application/octet-stream'))
+        } catch {
+          // zip.js surfaces CRC/inflate failures with low-level English messages
+          // ("Invalid CRC", inflate errors…). Users get the honest diagnosis.
+          throw new Error(`No se pudo extraer ${oldId}: el archivo está corrupto.`)
+        }
 
         if (declared) {
           if (declared.size !== blob.size) {
@@ -466,7 +471,13 @@ export function importStmpr(
         check()
         if ((entry.uncompressedSize ?? 0) > MAX_THUMBNAIL_BYTES) continue
         const key = entry.filename.slice('thumbnails/'.length).replace(/\.txt$/, '')
-        const dataUrl = await entry.getData(new TextWriter())
+        let dataUrl: string
+        try {
+          dataUrl = await entry.getData(new TextWriter())
+        } catch {
+          // Regenerable — a corrupt thumbnail must not abort an otherwise valid import.
+          continue
+        }
         if (!dataUrl.startsWith('data:image/')) continue
         const mapped = blobIdMap.get(key) ?? key
         thumbnailStore.set(mapped, dataUrl)

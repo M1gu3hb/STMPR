@@ -229,9 +229,18 @@ traslación; GrabCut segmenta el frame actual (no re-segmenta frame a frame); si
 time-stretch de audio; WebM alfa sólo donde VP9-alpha existe; mediabunny es un
 chunk perezoso de ~654 kB que no puede subdividirse (fuera del grafo de arranque).
 
-**Flakiness conocida:** `e2e/archive.spec.ts` («.stmpr corrupto») falló una vez en
-una ejecución completa bajo carga (el toast de error no llegó a verse en 30 s) y
-pasa de forma consistente aislada y en re-ejecuciones completas. Vigilar en CI.
+**Flakiness resuelta:** `e2e/archive.spec.ts` («.stmpr corrupto») fallaba de forma
+intermitente. Causa raíz doble, ya corregida: (1) el test volteaba **un** byte en
+`len/2`, que según los offsets podía caer en metadatos redundantes del zip
+(cabeceras locales que el lector no re-valida) y el archivo importaba con datos
+intactos — ahora corrompe 32 bytes repartidos por la mitad central; (2) cuando la
+corrupción caía en payload, zip.js rechazaba con el mensaje crudo del
+`DecompressionStream` («The compressed data was not valid…») en vez de un error
+propio — `importStmpr` ahora envuelve el fallo de extracción con un mensaje honesto
+en español y trata los thumbnails corruptos como no fatales (son regenerables).
+Verificado con `--repeat-each=3` → 9/9. Nota operativa: `reuseExistingServer`
+puede dejar un `vite preview` huérfano sirviendo un build viejo en 4173; si un fix
+«no surte efecto» en E2E, comprobar el puerto.
 
 ---
 
