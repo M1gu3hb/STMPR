@@ -17,6 +17,7 @@
  */
 
 import { db } from './database.ts'
+import { setBlobPinProvider } from '../media/assetRegistry.ts'
 import { useSyncExternalStore } from 'react'
 
 export type MediaWriteKind = 'blob' | 'thumbnail'
@@ -48,6 +49,16 @@ const rescuedThumbs = new Map<string, string>()
 
 let running = 0
 let idleWaiters: (() => void)[] = []
+
+// The blob LRU must never evict bytes whose IndexedDB write is pending or failed —
+// in-memory would be the only copy left.
+setBlobPinProvider(() => {
+  const pinned: string[] = []
+  for (const item of queue) if (item.kind === 'blob') pinned.push(item.id)
+  for (const id of inFlight) pinned.push(id)
+  for (const id of rescued.keys()) pinned.push(id)
+  return pinned
+})
 
 const listeners = new Set<() => void>()
 

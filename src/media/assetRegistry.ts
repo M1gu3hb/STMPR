@@ -24,22 +24,66 @@ let decodeBudget = 192 * 1024 * 1024
 
 // ------------------------------------------------------------------ blobs
 
-const blobs = new Map<string, Blob>()
+interface BlobEntry {
+  blob: Blob
+  used: number
+}
+
+const blobs = new Map<string, BlobEntry>()
+let blobBytes = 0
+let blobUseCounter = 0
+
+/** In-memory blob budget. Anything beyond it reloads from IndexedDB on demand. */
+let blobBudget = 256 * 1024 * 1024
 
 /** Installed by the persistence layer; loads a blob that is no longer in memory. */
 let blobResolver: ((blobId: string) => Promise<Blob | null>) | null = null
 
+/**
+ * Blob ids that must never be evicted because their IndexedDB write has not
+ * committed (or failed) — evicting those would lose the only copy of the bytes.
+ * Installed by the media queue.
+ */
+let blobPinProvider: (() => Iterable<string>) | null = null
+
+export function setBlobPinProvider(provider: (() => Iterable<string>) | null) {
+  blobPinProvider = provider
+}
+
+function evictBlobsIfNeeded() {
+  if (blobBytes <= blobBudget) return
+  const pinned = new Set(blobPinProvider ? [...blobPinProvider()] : [])
+  const entries = [...blobs.entries()]
+    .filter(([id]) => !pinned.has(id))
+    .sort((a, b) => a[1].used - b[1].used)
+  for (const [blobId, entry] of entries) {
+    if (blobBytes <= blobBudget * 0.85) break
+    blobs.delete(blobId)
+    blobBytes -= entry.blob.size
+  }
+}
+
 export const blobStore = {
   put(blobId: string, blob: Blob) {
-    blobs.set(blobId, blob)
+    const previous = blobs.get(blobId)
+    if (previous) blobBytes -= previous.blob.size
+    blobs.set(blobId, { blob, used: ++blobUseCounter })
+    blobBytes += blob.size
+    evictBlobsIfNeeded()
   },
   get(blobId: string): Blob | undefined {
-    return blobs.get(blobId)
+    const entry = blobs.get(blobId)
+    if (!entry) return undefined
+    entry.used = ++blobUseCounter
+    return entry.blob
   },
   has(blobId: string): boolean {
     return blobs.has(blobId)
   },
   delete(blobId: string) {
+    const entry = blobs.get(blobId)
+    if (!entry) return
+    blobBytes -= entry.blob.size
     blobs.delete(blobId)
   },
   setResolver(resolver: (blobId: string) => Promise<Blob | null>) {
@@ -47,11 +91,26 @@ export const blobStore = {
   },
   async resolve(blobId: string): Promise<Blob | null> {
     const inMemory = blobs.get(blobId)
-    if (inMemory) return inMemory
+    if (inMemory) {
+      inMemory.used = ++blobUseCounter
+      return inMemory.blob
+    }
     if (!blobResolver) return null
     const loaded = await blobResolver(blobId)
-    if (loaded) blobs.set(blobId, loaded)
+    if (loaded) {
+      blobs.set(blobId, { blob: loaded, used: ++blobUseCounter })
+      blobBytes += loaded.size
+      evictBlobsIfNeeded()
+    }
     return loaded
+  },
+  /** Memory accounting for the status panel and tests. */
+  stats(): { bytes: number; budget: number; entries: number } {
+    return { bytes: blobBytes, budget: blobBudget, entries: blobs.size }
+  },
+  setBudget(bytes: number) {
+    blobBudget = Math.max(32 * 1024 * 1024, bytes)
+    evictBlobsIfNeeded()
   },
 }
 

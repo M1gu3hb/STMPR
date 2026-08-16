@@ -7,7 +7,7 @@
  * re-times the clips that use the sequence immediately.
  */
 
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   DndContext,
   PointerSensor,
@@ -96,6 +96,74 @@ function FrameCell({
           )}
         </span>
       </div>
+    </div>
+  )
+}
+
+/** Cell width (76px) + gap (6px): the constant the virtual window is built on. */
+const CELL_STRIDE = 82
+/** Extra cells rendered on each side so scrolling never shows a blank gap. */
+const OVERSCAN = 8
+
+/**
+ * Windowed rendering for the strip: only the visible frames (plus overscan) mount,
+ * so a sequence of a thousand photographs costs ~30 DOM nodes instead of a
+ * thousand. Spacers keep the scrollbar geometry identical to the full list, and
+ * dnd-kit keeps working because the window re-renders on every scroll — items
+ * revealed by its auto-scroll mount in time to become drop targets.
+ */
+function VirtualStrip({
+  frames,
+  selectedFrameIds,
+  onSelect,
+}: {
+  frames: FrameItem[]
+  selectedFrameIds: string[]
+  onSelect: (frame: FrameItem) => (e: React.PointerEvent) => void
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const [window, setWindow] = useState({ start: 0, end: 60 })
+
+  const recompute = () => {
+    const el = scrollRef.current
+    if (!el) return
+    const start = Math.max(0, Math.floor(el.scrollLeft / CELL_STRIDE) - OVERSCAN)
+    const visible = Math.ceil(el.clientWidth / CELL_STRIDE)
+    const end = Math.min(frames.length, start + visible + OVERSCAN * 2)
+    setWindow((w) => (w.start === start && w.end === end ? w : { start, end }))
+  }
+
+  useEffect(() => {
+    recompute()
+    const el = scrollRef.current
+    if (!el) return
+    const onScroll = () => recompute()
+    el.addEventListener('scroll', onScroll, { passive: true })
+    const observer = new ResizeObserver(recompute)
+    observer.observe(el)
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      observer.disconnect()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- recompute reads refs/state freshly
+  }, [frames.length])
+
+  const before = window.start * CELL_STRIDE
+  const after = Math.max(0, (frames.length - window.end) * CELL_STRIDE)
+
+  return (
+    <div ref={scrollRef} className="flex gap-1.5 overflow-x-auto px-2 py-1.5" data-testid="frame-strip">
+      {before > 0 && <div style={{ minWidth: before - 6 }} className="shrink-0" />}
+      {frames.slice(window.start, window.end).map((frame, i) => (
+        <FrameCell
+          key={frame.id}
+          frame={frame}
+          index={window.start + i}
+          selected={selectedFrameIds.includes(frame.id)}
+          onSelect={onSelect(frame)}
+        />
+      ))}
+      {after > 0 && <div style={{ minWidth: after - 6 }} className="shrink-0" />}
     </div>
   )
 }
@@ -387,17 +455,11 @@ export function FrameStrip() {
       <StripToolbar asset={asset} />
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
         <SortableContext items={frames.map((f) => f.id)} strategy={horizontalListSortingStrategy}>
-          <div className="flex gap-1.5 overflow-x-auto px-2 py-1.5">
-            {frames.map((frame, i) => (
-              <FrameCell
-                key={frame.id}
-                frame={frame}
-                index={i}
-                selected={selectedFrameIds.includes(frame.id)}
-                onSelect={onSelect(frame)}
-              />
-            ))}
-          </div>
+          <VirtualStrip
+            frames={frames}
+            selectedFrameIds={selectedFrameIds}
+            onSelect={onSelect}
+          />
         </SortableContext>
       </DndContext>
     </div>

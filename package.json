@@ -23,6 +23,7 @@
     "mediabunny": "^1.54.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
+    "react-moveable": "^0.56.0",
     "zustand": "^5.0.15"
   },
   "devDependencies": {

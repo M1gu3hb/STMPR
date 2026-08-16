@@ -13,6 +13,7 @@ import { db, type ProjectRow } from './database.ts'
 import { assetRegistry, blobStore, computePeaks } from '../media/assetRegistry.ts'
 import { thumbnailStore } from '../media/thumbnails.ts'
 import { registerDemoAssets } from '../demo/demoProject.ts'
+import { getAudioContext } from '../audio/engine.ts'
 import {
   embeddedAudioKey,
   ensureEmbeddedAudio,
@@ -288,7 +289,6 @@ export async function restoreProjectRuntime(project: Project): Promise<RestoreRe
         // back silent while the UI still showed the toggle as enabled.
         void decoder.init().then(async () => {
           try {
-            const { getAudioContext } = await import('../audio/engine.ts')
             const buffer = await ensureEmbeddedAudio(asset.id, getAudioContext())
             if (buffer) {
               assetRegistry.setAudio(embeddedAudioKey(asset.id), buffer, computePeaks(buffer))
@@ -319,7 +319,6 @@ export async function restoreProjectRuntime(project: Project): Promise<RestoreRe
       const blob = await blobStore.resolve(asset.blobId)
       if (!blob) continue
       try {
-        const { getAudioContext } = await import('../audio/engine.ts')
         const buffer = await getAudioContext().decodeAudioData(await blob.arrayBuffer())
         assetRegistry.setAudio(asset.id, buffer, computePeaks(buffer))
       } catch {

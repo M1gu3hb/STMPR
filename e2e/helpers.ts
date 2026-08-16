@@ -20,6 +20,8 @@ export function trackErrors(page: Page): string[] {
 
 /** Opens the app and dismisses the onboarding tour if it shows. */
 export async function openEditor(page: Page) {
+  // Production builds expose __stmprStore only when this flag is set before load.
+  await page.addInitScript(() => localStorage.setItem('stmpr.e2e', '1'))
   await page.goto('/')
   const start = page.getByRole('button', { name: 'Empezar' })
   try {
