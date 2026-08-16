@@ -331,7 +331,7 @@ const impactCrater: OverlayRenderer = (ctx, f) => {
     const a = (i / cracks) * Math.PI * 2 + rand() * 0.5
     let x = cx
     let y = cy
-    let len = radius * (0.5 + rand() * 0.7) * growth
+    const len = radius * (0.5 + rand() * 0.7) * growth
     let angle = a
     ctx.lineWidth = unit * 0.011 * (1 - i / cracks / 2)
     ctx.beginPath()
@@ -345,7 +345,6 @@ const impactCrater: OverlayRenderer = (ctx, f) => {
       ctx.lineTo(x, y)
     }
     ctx.stroke()
-    len *= 0.9
   }
 
   // Dust ring puffs out and fades.
