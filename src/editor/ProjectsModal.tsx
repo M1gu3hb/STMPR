@@ -248,7 +248,12 @@ export function ProjectsModal({ onClose }: { onClose: () => void }) {
               />
             </div>
             <p className="mt-1 text-[10px] text-ink-faint">
-              {stmprProgress.phase === 'writing' ? 'Empaquetando' : 'Leyendo'} {stmprProgress.done}/{stmprProgress.total}
+              {stmprProgress.phase === 'writing'
+                ? 'Empaquetando'
+                : stmprProgress.phase === 'verificando'
+                  ? 'Verificando integridad'
+                  : 'Escribiendo'}{' '}
+              {stmprProgress.done}/{stmprProgress.total}
             </p>
           </div>
         )}

@@ -143,6 +143,10 @@ export function App() {
     let lastProject = useStore.getState().project
     const unsub = useStore.subscribe((state) => {
       if (state.project !== lastProject) {
+        // Whichever project is open becomes the one we reopen. "Nuevo proyecto"
+        // used to skip this, so a reload silently reopened the *previous* project
+        // and the new work looked lost (it was in IndexedDB, just never opened).
+        if (state.project.id !== lastProject.id) rememberOpenProject(state.project.id)
         lastProject = state.project
         scheduleAutosave(() => useStore.getState().project)
       }
