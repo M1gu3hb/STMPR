@@ -12,16 +12,32 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  Activity,
   Camera,
+  Crop,
+  Focus,
   Grid3x3,
   Layers,
   Loader2,
+  Maximize2,
   RotateCcw,
   FlipHorizontal,
   Timer,
   X,
   Zap,
 } from 'lucide-react'
+import {
+  SAFE_AREA_MODES,
+  applyCameraSetting,
+  computeHistogram,
+  computePeakingMask,
+  computeZebraMask,
+  drawHistogram,
+  drawSafeArea,
+  readCameraControls,
+  type CameraControls,
+  type SafeAreaMode,
+} from './captureAids.ts'
 import { useStore, uid, findAsset } from '../state/store.ts'
 import type { FrameItem, MediaAsset } from '../state/types.ts'
 import { blobStore } from '../media/assetRegistry.ts'
@@ -58,6 +74,22 @@ function playShutter() {
 
 type PermissionState = 'idle' | 'requesting' | 'granted' | 'denied'
 
+/**
+ * Where a new capture lands: right after the last selected frame of the target
+ * sequence (mid-sequence retakes), or appended at the end. This is also what
+ * gives the onion overlay a real "next frame" to ghost.
+ */
+function insertionIndexFor(
+  frames: readonly { id: string }[],
+  selectedFrameIds: readonly string[],
+): number {
+  let last = -1
+  for (let i = 0; i < frames.length; i++) {
+    if (selectedFrameIds.includes(frames[i].id)) last = i
+  }
+  return last >= 0 ? last + 1 : frames.length
+}
+
 export function CaptureStudio({ onClose }: { onClose: () => void }) {
   const project = useStore((s) => s.project)
   const addAssets = useStore((s) => s.addAssets)
@@ -85,6 +117,21 @@ export function CaptureStudio({ onClose }: { onClose: () => void }) {
   const [capturing, setCapturing] = useState(false)
   const [captured, setCaptured] = useState(0)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [controls, setControls] = useState<CameraControls>({})
+  const [actualRes, setActualRes] = useState('')
+  const [histogram, setHistogram] = useState(false)
+  const [zebras, setZebras] = useState(false)
+  const [peaking, setPeaking] = useState(false)
+  const [safeArea, setSafeArea] = useState<SafeAreaMode>('off')
+  const [onionOpacity, setOnionOpacity] = useState(0.3)
+  const [onionTint, setOnionTint] = useState<'none' | 'redgreen'>('none')
+  const [lastThumb, setLastThumb] = useState<string | null>(null)
+  const histCanvasRef = useRef<HTMLCanvasElement>(null)
+  const samplerRef = useRef<HTMLCanvasElement | null>(null)
+  const zebraMaskRef = useRef<HTMLCanvasElement | null>(null)
+  const peakMaskRef = useRef<HTMLCanvasElement | null>(null)
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null)
+  const shellRef = useRef<HTMLDivElement>(null)
 
   /** The sequence asset receiving captures (existing selection or a new one). */
   const resolveTargetAsset = useCallback((): string => {
@@ -137,6 +184,20 @@ export function CaptureStudio({ onClose }: { onClose: () => void }) {
         // Labels only become available after permission.
         const all = await navigator.mediaDevices.enumerateDevices()
         setDevices(all.filter((d) => d.kind === 'videoinput'))
+
+        // Real device envelope: capability-driven sliders and the EFFECTIVE
+        // resolution (what the hardware granted, not what was requested).
+        const track = stream.getVideoTracks()[0]
+        if (track) {
+          setControls(readCameraControls(track))
+          const settings = track.getSettings()
+          setActualRes(settings.width && settings.height ? `${settings.width}×${settings.height}` : '')
+          // A camera unplugged mid-session must not fail silently.
+          track.onended = () => {
+            setPermission('denied')
+            setErrorMsg('La cámara se desconectó. Conéctala de nuevo y reintenta.')
+          }
+        }
       } catch (err) {
         setPermission('denied')
         setErrorMsg(
@@ -152,11 +213,51 @@ export function CaptureStudio({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     // Deferred so the modal paints its frame before the permission prompt fires.
     const id = setTimeout(() => void startStream('', 0), 0)
+
+    // Plugging or unplugging a camera refreshes the selector.
+    const onDeviceChange = () => {
+      void navigator.mediaDevices
+        .enumerateDevices()
+        .then((all) => setDevices(all.filter((d) => d.kind === 'videoinput')))
+    }
+    navigator.mediaDevices.addEventListener?.('devicechange', onDeviceChange)
+
     return () => {
       clearTimeout(id)
       stopStream()
+      navigator.mediaDevices.removeEventListener?.('devicechange', onDeviceChange)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Wake lock: capture sessions are long and hands-off; the screen must not
+  // sleep mid-shot. Best effort — the API needs HTTPS and may be refused.
+  useEffect(() => {
+    let released = false
+    const acquire = async () => {
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> }
+        }
+        if (!nav.wakeLock) return
+        const lock = await nav.wakeLock.request('screen')
+        if (released) void lock.release()
+        else wakeLockRef.current = lock
+      } catch {
+        /* denied or unsupported — capture still works */
+      }
+    }
+    void acquire()
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void acquire()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      released = true
+      document.removeEventListener('visibilitychange', onVisibility)
+      void wakeLockRef.current?.release().catch(() => undefined)
+      wakeLockRef.current = null
+    }
   }, [])
 
   // Onion skin + grid overlay, repainted continuously over the live preview.
@@ -176,16 +277,19 @@ export function CaptureStudio({ onClose }: { onClose: () => void }) {
       const { width: w, height: h } = canvas
       ctx.clearRect(0, 0, w, h)
 
-      // Onion skin: previous frames ghosted on top (mirrored with the preview so
-      // they stay aligned with what the animator sees).
+      // Onion skin: previous frames ghosted on top — and, when capturing into the
+      // middle of an existing sequence, the NEXT frame too. Opacity and an
+      // optional red/green tint are configurable.
       if (onion > 0 && targetAssetRef.current) {
-        const asset = findAsset(useStore.getState().project, targetAssetRef.current)
+        const state = useStore.getState()
+        const asset = findAsset(state.project, targetAssetRef.current)
         const frames = asset?.frames ?? []
-        const ghosts = frames.slice(-onion)
-        ghosts.forEach((frame, i) => {
-          const bitmap = getDecoded(frame.blobId)
+        const insertAt = insertionIndexFor(frames, state.selectedFrameIds)
+
+        const drawGhost = (blobId: string, alpha: number, tint: 'prev' | 'next') => {
+          const bitmap = getDecoded(blobId)
           if (!bitmap) {
-            void ensureDecoded(frame.blobId)
+            void ensureDecoded(blobId)
             return
           }
           ctx.save()
@@ -193,10 +297,94 @@ export function CaptureStudio({ onClose }: { onClose: () => void }) {
             ctx.translate(w, 0)
             ctx.scale(-1, 1)
           }
-          ctx.globalAlpha = ghosts.length === 2 && i === 0 ? 0.14 : 0.3
+          ctx.globalAlpha = alpha
           ctx.drawImage(bitmap, 0, 0, w, h)
+          if (onionTint === 'redgreen') {
+            // Classic onion colouring: previous red, next green.
+            ctx.globalCompositeOperation = 'source-atop'
+            ctx.globalAlpha = alpha * 0.5
+            ctx.fillStyle = tint === 'prev' ? 'rgba(255,60,60,1)' : 'rgba(60,220,120,1)'
+            ctx.fillRect(0, 0, w, h)
+          }
           ctx.restore()
+          ctx.globalCompositeOperation = 'source-over'
+        }
+
+        const prev = frames.slice(Math.max(0, insertAt - onion), insertAt)
+        prev.forEach((frame, i) => {
+          drawGhost(frame.blobId, onionOpacity * (i === prev.length - 1 ? 1 : 0.45), 'prev')
         })
+        // Next-frame ghost exists when inserting before the end of the sequence.
+        if (insertAt < frames.length) {
+          drawGhost(frames[insertAt].blobId, onionOpacity * 0.8, 'next')
+        }
+      }
+
+      // Exposure zebras + focus peaking, analysed on a small sample and stretched
+      // back with smoothing off, like a field monitor.
+      samplerRef.current ??= document.createElement('canvas')
+      if (zebras) {
+        zebraMaskRef.current ??= document.createElement('canvas')
+        const phase = Math.floor(performance.now() / 90)
+        if (computeZebraMask(video, samplerRef.current, zebraMaskRef.current, 0.95, phase)) {
+          ctx.save()
+          if (mirror) {
+            ctx.translate(w, 0)
+            ctx.scale(-1, 1)
+          }
+          ctx.imageSmoothingEnabled = false
+          ctx.drawImage(zebraMaskRef.current, 0, 0, w, h)
+          ctx.restore()
+        }
+      }
+      if (peaking) {
+        peakMaskRef.current ??= document.createElement('canvas')
+        if (computePeakingMask(video, samplerRef.current, peakMaskRef.current)) {
+          ctx.save()
+          if (mirror) {
+            ctx.translate(w, 0)
+            ctx.scale(-1, 1)
+          }
+          ctx.imageSmoothingEnabled = false
+          ctx.drawImage(peakMaskRef.current, 0, 0, w, h)
+          ctx.restore()
+        }
+      }
+
+      drawSafeArea(ctx, w, h, safeArea)
+
+      if (histogram && histCanvasRef.current && samplerRef.current) {
+        const sctx = samplerRef.current.getContext('2d', { willReadFrequently: true })
+        if (sctx && samplerRef.current.width > 0) {
+          try {
+            const image = sctx.getImageData(
+              0,
+              0,
+              samplerRef.current.width,
+              samplerRef.current.height,
+            )
+            drawHistogram(histCanvasRef.current, computeHistogram(image))
+          } catch {
+            /* tainted or zero-sized sample */
+          }
+        } else {
+          // No zebra/peaking sampling this frame: sample explicitly.
+          const tmp = samplerRef.current
+          const c2 = tmp.getContext('2d', { willReadFrequently: true })
+          if (c2 && video.videoWidth) {
+            const sh = Math.max(2, Math.round((video.videoHeight / video.videoWidth) * 160))
+            if (tmp.width !== 160 || tmp.height !== sh) {
+              tmp.width = 160
+              tmp.height = sh
+            }
+            c2.drawImage(video, 0, 0, 160, sh)
+            try {
+              drawHistogram(histCanvasRef.current, computeHistogram(c2.getImageData(0, 0, 160, sh)))
+            } catch {
+              /* ignore */
+            }
+          }
+        }
       }
 
       if (grid) {
@@ -224,7 +412,7 @@ export function CaptureStudio({ onClose }: { onClose: () => void }) {
     }
     raf = requestAnimationFrame(draw)
     return () => cancelAnimationFrame(raf)
-  }, [grid, onion, mirror])
+  }, [grid, onion, mirror, onionOpacity, onionTint, zebras, peaking, safeArea, histogram])
 
   const captureNow = useCallback(async () => {
     const video = videoRef.current
@@ -265,7 +453,12 @@ export function CaptureStudio({ onClose }: { onClose: () => void }) {
 
       const assetId = resolveTargetAsset()
       const frame: FrameItem = { id: uid('frame'), blobId, hold: 1, enabled: true }
-      updateFrames(assetId, (fs) => [...fs, frame])
+      const selectedIds = useStore.getState().selectedFrameIds
+      updateFrames(assetId, (fs) => {
+        const at = insertionIndexFor(fs, selectedIds)
+        return [...fs.slice(0, at), frame, ...fs.slice(at)]
+      })
+      setLastThumb(thumb)
       // First capture also becomes the bin thumbnail.
       if (!thumbnailStore.get(assetId)) {
         thumbnailStore.set(assetId, thumb)
@@ -331,12 +524,21 @@ export function CaptureStudio({ onClose }: { onClose: () => void }) {
   const undoLast = () => {
     const assetId = targetAssetRef.current
     if (!assetId || captured === 0) return
-    updateFrames(assetId, (fs) => fs.slice(0, -1))
+    // The frame removed is the one the last capture inserted (cursor-aware, not
+    // blindly the last of the list). Its blob stays reachable through undo and is
+    // collected later by the GC — no leak, no risky immediate delete.
+    const selectedIds = useStore.getState().selectedFrameIds
+    updateFrames(assetId, (fs) => {
+      const at = insertionIndexFor(fs, selectedIds)
+      const removeAt = Math.max(0, at - 1)
+      return fs.filter((_, i) => i !== removeAt)
+    })
     setCaptured((c) => Math.max(0, c - 1))
+    setLastThumb(null)
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-black/92 backdrop-blur-sm">
+    <div ref={shellRef} className="fixed inset-0 z-50 flex flex-col bg-black/92 backdrop-blur-sm">
       {/* Header */}
       <div className="flex shrink-0 items-center gap-3 border-b border-line-soft bg-panel px-4 py-2.5">
         <Camera size={15} className="text-accent-soft" />
@@ -389,6 +591,30 @@ export function CaptureStudio({ onClose }: { onClose: () => void }) {
                 </span>
               </div>
             )}
+            {histogram && (
+              <canvas
+                ref={histCanvasRef}
+                width={150}
+                height={64}
+                data-testid="histogram-canvas"
+                className="absolute right-2 top-2 rounded-md border border-white/15"
+              />
+            )}
+            {lastThumb && (
+              <div className="absolute bottom-2 right-2 w-24 overflow-hidden rounded-md border border-white/25 shadow-lg">
+                <img src={lastThumb} alt="Última captura" className="block w-full" />
+                <div className="flex bg-black/70">
+                  <button
+                    type="button"
+                    onClick={undoLast}
+                    title="Eliminar esta captura y repetirla"
+                    className="flex-1 py-0.5 text-[9px] text-red-300 transition hover:bg-red-500/20"
+                  >
+                    Rehacer
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -426,12 +652,22 @@ export function CaptureStudio({ onClose }: { onClose: () => void }) {
               }}
               className="rounded-lg border border-line bg-panel-2 px-2 py-1.5 text-[11px] text-ink outline-none"
             >
-              {RESOLUTIONS.map((r, i) => (
-                <option key={r.label} value={i}>
-                  {r.label}
-                </option>
-              ))}
+              {RESOLUTIONS.map((r, i) => {
+                const tooBig =
+                  controls.maxWidth !== undefined && r.width > controls.maxWidth
+                return (
+                  <option key={r.label} value={i} disabled={tooBig}>
+                    {r.label}
+                    {tooBig ? ' (no soportada)' : ''}
+                  </option>
+                )
+              })}
             </select>
+            {actualRes && (
+              <span className="font-mono text-[10px] text-ink-faint" title="Resolución efectiva entregada por la cámara">
+                → {actualRes}
+              </span>
+            )}
           </label>
 
           <label className="flex items-center gap-1.5 text-[11px] text-ink-dim" title="Cuenta regresiva antes de capturar">
@@ -500,6 +736,57 @@ export function CaptureStudio({ onClose }: { onClose: () => void }) {
 
           <button
             type="button"
+            onClick={() => setHistogram((v) => !v)}
+            title="Histograma RGB y luminancia"
+            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] transition ${histogram ? 'bg-accent/20 text-accent-soft' : 'bg-panel-3 text-ink-dim hover:text-ink'}`}
+            data-testid="toggle-histogram"
+          >
+            <Activity size={12} /> Hist
+          </button>
+          <button
+            type="button"
+            onClick={() => setZebras((v) => !v)}
+            title="Zebras: rayas sobre zonas sobreexpuestas (>95%)"
+            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] transition ${zebras ? 'bg-accent/20 text-accent-soft' : 'bg-panel-3 text-ink-dim hover:text-ink'}`}
+            data-testid="toggle-zebras"
+          >
+            ▨ Zebra
+          </button>
+          <button
+            type="button"
+            onClick={() => setPeaking((v) => !v)}
+            title="Focus peaking: bordes nítidos resaltados en rojo"
+            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] transition ${peaking ? 'bg-accent/20 text-accent-soft' : 'bg-panel-3 text-ink-dim hover:text-ink'}`}
+            data-testid="toggle-peaking"
+          >
+            <Focus size={12} /> Peak
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setSafeArea((m) => SAFE_AREA_MODES[(SAFE_AREA_MODES.indexOf(m) + 1) % SAFE_AREA_MODES.length])
+            }
+            title="Áreas seguras de entrega: 16:9, 9:16, 1:1"
+            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] transition ${safeArea !== 'off' ? 'bg-accent/20 text-accent-soft' : 'bg-panel-3 text-ink-dim hover:text-ink'}`}
+            data-testid="toggle-safearea"
+          >
+            <Crop size={12} /> {safeArea === 'off' ? 'Safe' : safeArea}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const el = shellRef.current
+              if (document.fullscreenElement) void document.exitFullscreen()
+              else void el?.requestFullscreen().catch(() => undefined)
+            }}
+            title="Pantalla completa"
+            className="flex items-center gap-1.5 rounded-lg bg-panel-3 px-2.5 py-1.5 text-[11px] text-ink-dim transition hover:text-ink"
+          >
+            <Maximize2 size={12} />
+          </button>
+
+          <button
+            type="button"
             onClick={undoLast}
             disabled={captured === 0}
             title="Deshacer última captura"
@@ -518,8 +805,69 @@ export function CaptureStudio({ onClose }: { onClose: () => void }) {
             {capturing ? <Loader2 size={18} className="animate-spin" /> : <Camera size={18} />}
           </button>
         </div>
+        {(onion > 0 ||
+          controls.zoom ||
+          controls.focusDistance ||
+          controls.exposureCompensation ||
+          controls.colorTemperature) && (
+          <div className="mx-auto mt-2 flex max-w-4xl flex-wrap items-center justify-center gap-x-5 gap-y-1.5">
+            {onion > 0 && (
+              <>
+                <label className="flex items-center gap-1.5 text-[10.5px] text-ink-dim">
+                  Onion opacidad
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={0.7}
+                    step={0.05}
+                    value={onionOpacity}
+                    onChange={(e) => setOnionOpacity(Number(e.target.value))}
+                    className="w-20"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setOnionTint((t) => (t === 'none' ? 'redgreen' : 'none'))}
+                  className={`rounded-lg px-2 py-1 text-[10.5px] transition ${onionTint === 'redgreen' ? 'bg-accent/20 text-accent-soft' : 'bg-panel-3 text-ink-dim hover:text-ink'}`}
+                  title="Tinte del onion: anterior en rojo, siguiente en verde"
+                >
+                  Tinte R/V
+                </button>
+              </>
+            )}
+            {(
+              [
+                ['zoom', 'Zoom', controls.zoom],
+                ['focusDistance', 'Foco', controls.focusDistance],
+                ['exposureCompensation', 'Exposición', controls.exposureCompensation],
+                ['colorTemperature', 'Balance', controls.colorTemperature],
+              ] as const
+            ).map(([key, label, cap]) =>
+              cap ? (
+                <label key={key} className="flex items-center gap-1.5 text-[10.5px] text-ink-dim">
+                  {label}
+                  <input
+                    type="range"
+                    min={cap.min}
+                    max={cap.max}
+                    step={cap.step}
+                    defaultValue={cap.value}
+                    onChange={(e) => {
+                      const track = streamRef.current?.getVideoTracks()[0]
+                      if (track) void applyCameraSetting(track, key, Number(e.target.value))
+                    }}
+                    className="w-24"
+                    data-testid={`cam-${key}`}
+                  />
+                </label>
+              ) : null,
+            )}
+          </div>
+        )}
+
         <p className="mt-1.5 text-center text-[10px] text-ink-faint">
-          Espacio captura · los frames van a la secuencia activa de la tira inferior
+          Espacio captura · los frames van tras el frame seleccionado de la tira (o al final) ·
+          los controles de cámara mostrados son los que tu hardware declara soportar
         </p>
       </div>
     </div>
