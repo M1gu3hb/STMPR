@@ -93,6 +93,10 @@ subconjunto y la UI no lo dice) · **ROTO** (falla en el caso que promete) ·
 
 ### 1.4 Ausencias frente al criterio de aceptación
 
+> **Nota histórica:** esta tabla describe el HEAD auditado (`51aca2f`). Todo lo
+> marcado AUSENTE/ROTO aquí fue implementado o corregido en las fases 2–8 — el
+> estado actual y su verificación están en §4 y §7.
+
 | Área | Estado |
 | --- | --- |
 | Pistas dinámicas (crear/renombrar/reordenar/altura/solo/bloquear) | **AUSENTE** — 5 pistas fijas en `store.ts:14-20` |
@@ -154,14 +158,14 @@ propio bundle (sin CDN).
 | --- | --- |
 | 0 — Reproducción y matriz | **COMPLETA** (§0–§3 de este documento) |
 | 1 — P0 | **COMPLETA** (§5) |
-| 2 — Editor profesional (pistas dinámicas, timeline, transform, keyframes) | **NO EMPEZADA** |
-| 3 — Máscaras, GrabCut, tracking (OpenCV.js) | **NO EMPEZADA** |
-| 4 — Efectos GPU (PixiJS) y 20 efectos nuevos | **NO EMPEZADA** (sí hecho: `effectSeed` por clip) |
-| 5 — Voz, efectos de voz, música paramétrica, mezcla | **NO EMPEZADA** (sí hecho: loop explícito, audio embebido) |
-| 6 — Captura avanzada (capabilities, histograma, zebras, safe areas) | **NO EMPEZADA** |
-| 7 — Exportación | **PARCIAL** (`.stmpr` endurecido, toggle de audio, plan de códecs sin audio; faltan resolución personalizada, fit, fondo, rango in/out, estimación de memoria, streaming) |
-| 8 — Rendimiento y limpieza | **PARCIAL** (mediabunny en su propio chunk, cierres y timers saneados; falta virtualizar la tira, evicción de `blobStore`, `__stmprStore` bajo bandera DEV) |
-| 9 — Pruebas | **PARCIAL** (97 unitarias + 19 E2E; faltan las suites de máscaras, tracking, keyframes, voz y las exportaciones que aún no existen) |
+| 2 — Editor profesional (pistas dinámicas, timeline, transform, keyframes) | **COMPLETA** (§7) — pistas dinámicas, multi-selección/copiar/pegar, marcadores, In/Out, loop, panel redimensionable, handles react-moveable, keyframes con easing y horneado al dividir |
+| 3 — Máscaras, GrabCut, tracking (OpenCV.js) | **COMPLETA** (§7) — máscaras vectoriales, GrabCut con OpenCV.js 4.13.0 vendorizado, tracking LK con validación ida-vuelta. SAM 2 **no** integrada: la especificación admite GrabCut como alternativa terminada (decisión en THIRD_PARTY_NOTICES.md) |
+| 4 — Efectos y 20 nuevos | **COMPLETA** (§7) — 20 efectos nuevos (total 50) con modo de fusión. **PixiJS descartado a propósito**: duplicar Canvas 2D + GPU rompería la paridad previsualización = exportación; Canvas 2D es la implementación única |
+| 5 — Voz, efectos de voz, música paramétrica, mezcla | **COMPLETA** (§7) — voice-over, efectos de voz offline deterministas, música por semilla a nivel de sample, mezclador con pan/solo/ducking/medidor. **Tone.js descartado**: Web Audio puro renderiza idéntico en vivo y offline |
+| 6 — Captura avanzada (capabilities, histograma, zebras, safe areas) | **COMPLETA** (§7) — sliders sólo si `MediaTrackCapabilities` los expone, histograma, zebras, peaking, áreas seguras, onion siguiente, wake lock, inserción tras el frame seleccionado |
+| 7 — Exportación | **COMPLETA** (§7) — resolución personalizada saneada, fit, color de fondo, WebM VP9 con alfa (detección real), rango In→Out, estimación de memoria (aviso/ rechazo), streaming a disco con `StreamTarget` |
+| 8 — Rendimiento y limpieza | **COMPLETA** (§7) — tira de frames virtualizada, evicción de `blobStore`, `__stmprStore`/`__stmprRenderFrame` sólo bajo DEV o bandera E2E, chunks de arranque < 400 kB, sin `INEFFECTIVE_DYNAMIC_IMPORT` |
+| 9 — Pruebas | **COMPLETA** — 149 unitarias + 40 E2E en 10 suites, todas verdes (§7) |
 
 ---
 
@@ -205,59 +209,73 @@ propio bundle (sin CDN).
 
 ---
 
-## 6. Pendiente (lista exacta, sin adornos)
+## 6. Pendiente y decisiones (lista exacta, sin adornos)
 
-Nada de lo siguiente está implementado. Ninguna de estas funciones aparece en la
-interfaz prometiéndose a sí misma.
+**No implementado, con decisión documentada:**
 
-**Fase 2 — editor profesional**
-- Pistas dinámicas (crear, renombrar, reordenar, altura, ocultar, mute, solo,
-  bloquear, eliminar). Siguen siendo 5 pistas fijas.
-- Timeline: multi-selección de clips, copiar/cortar/pegar, ripple delete, eliminar
-  hueco, marcadores, in/out, loop de reproducción, fit, zoom alrededor del cursor,
-  auto-scroll durante el arrastre, snap configurable, panel redimensionable.
-- Handles de transformación en el visor (react-moveable): caja, rotación, pivote,
-  snapping, crop, fit contain/cover/stretch, flip.
-- Keyframes de cualquier propiedad, con interpolaciones.
+- **Segmentación por modelo (SAM 2 / onnxruntime-web).** La especificación la
+  contemplaba con GrabCut como alternativa terminada; GrabCut está implementado,
+  probado y persiste su matte. Integrar SAM 2 exigiría distribuir un checkpoint de
+  ~150 MB desde el propio origen, contrario al objetivo local-first ligero.
+- **Backend GPU (PixiJS).** Descartado: el requisito de paridad
+  previsualización = exportación exige una única implementación de render, y esa
+  implementación es el compositor Canvas 2D que comparten visor y exportadores.
+- **Tone.js.** Descartado: los efectos de voz y la música se renderizan con
+  `OfflineAudioContext` y síntesis a nivel de sample, deterministas e idénticos en
+  vivo y en exportación.
 
-**Fase 3 — máscaras y seguimiento (OpenCV.js)**
-- Editor de máscaras (rect, elipse, polígono, pincel, feather, expandir/contraer,
-  invertir, overlay, undo por trazo).
-- GrabCut.
-- Tracking por Lucas-Kanade con re-detección, confianza y corrección manual.
-- Segmentación por modelo (SAM 2 / onnxruntime-web).
+**Limitaciones técnicas vigentes (también en README):** tracking sólo de
+traslación; GrabCut segmenta el frame actual (no re-segmenta frame a frame); sin
+time-stretch de audio; WebM alfa sólo donde VP9-alpha existe; mediabunny es un
+chunk perezoso de ~654 kB que no puede subdividirse (fuera del grafo de arranque).
 
-**Fase 4 — efectos GPU**
-- Backend PixiJS lazy-loaded y los 20 efectos nuevos del listado.
-- Presets de escena originales adicionales.
+**Flakiness conocida:** `e2e/archive.spec.ts` («.stmpr corrupto») falló una vez en
+una ejecución completa bajo carga (el toast de error no llegó a verse en 30 s) y
+pasa de forma consistente aislada y en re-ejecuciones completas. Vigilar en CI.
 
-**Fase 5 — audio**
-- Voice-over con MediaRecorder (dispositivos, medidor, cuenta atrás, monitor).
-- Cadena de efectos de voz (Tone.js).
-- Música procedimental editable y determinista (BPM, tonalidad, escala, capas, seed).
-- Mezcla: pan, solo, ducking, master meter, anti-clipping, automatización.
+---
 
-**Fase 6 — captura**
-- `MediaTrackCapabilities`, zoom/focus/exposure/white balance reales, resolución
-  efectiva, histograma, zebras, focus peaking, safe areas, onion siguiente,
-  fullscreen, revisión y rehacer de la última captura, wake lock, manejo de
-  desconexión de cámara.
+## 7. Fases 2–8 — qué se construyó y cómo está verificado
 
-**Fase 7 — exportación (lo que falta)**
-- Resolución personalizada, fit (contain/cover/crop/stretch), color de fondo,
-  WebM con alfa, rango in/out, estimación de memoria, streaming / File System
-  Access, cancelación que libere todo el pipeline.
+Comandos al cierre (2026-08-15): `npm run lint` exit 0 · `npm run typecheck`
+exit 0 · `npm test` → `tests 149 · pass 149 · fail 0` · `npm run build` ✓ ·
+`npx playwright test` → `40 passed (2.0m)` · `npm audit` → `found 0
+vulnerabilities`.
 
-**Fase 8 — rendimiento (lo que falta)**
-- Presupuestos separados por tipo de recurso, evicción real de `blobStore`,
-  virtualización de la tira de frames, `window.__stmprStore` sólo bajo
-  `import.meta.env.DEV`, división del chunk inicial por debajo de 400 kB.
+| Área | Implementación | Verificación |
+| --- | --- | --- |
+| Pistas dinámicas | `addTrack`/`removeTrack`/`moveTrack` en `state/store.ts` (vídeo se apila arriba, audio abajo, siempre queda una de cada tipo) | `tests/editorOps.test.ts` · E2E `editorPro` «crear, renombrar, reordenar y eliminar pistas» |
+| Multi-selección / copiar / pegar / marcadores / In-Out / loop | `selectedClipIds`, `markers`, `setWorkArea` (normaliza inversiones), pegado en el playhead | `tests/editorOps.test.ts` · E2E `editorPro` (2 tests) |
+| Panel redimensionable + tira virtualizada | asa de arrastre en `App.tsx`; `FrameStrip` renderiza sólo el rango visible | E2E `editorPro` «el panel del timeline se redimensiona» |
+| Handles de transformación | `react-moveable` 0.56 en `TransformOverlay`, misma matemática que el inspector | E2E `editorPro` «los handles aparecen y arrastran el clip» |
+| Keyframes | `state/keyframes.ts` (easing lineal/in/out/inOut/hold), horneado de valores al dividir, regla NLE en el inspector | `tests/keyframes.test.ts` · E2E `editorPro` «el diamante crea y la reproducción interpola» |
+| Máscaras vectoriales | `MaskOverlay` (dibujo con inversión completa del pipeline de transformación) + `maskRenderer` (feather/expand/invert/matte, cache por firma) | E2E `masking` «una máscara rectangular… recorta el clip de verdad» |
+| GrabCut | `ai-tools/grabcut.ts` sobre OpenCV.js 4.13.0 vendorizado (SHA-256 en THIRD_PARTY_NOTICES); matte como blob del proyecto, remapeado por `.stmpr`, GC-safe | E2E `masking` «GrabCut segmenta… y guarda el matte como blob» (verifica el blob en IndexedDB y los píxeles) |
+| Tracking | `ai-tools/tracker.ts`: LK piramidal con validación ida-vuelta, re-detección, confianza real; aplicable a transform o máscara con nudge | E2E `masking` «el tracking sigue el cuadrado rojo…» (verifica dx creciente, dy estable y confianza) |
+| 20 efectos nuevos | `effects/renderersExtra.ts` fusionado en los catálogos overlay/post, parámetro de blend | `tests/effects` · E2E `effects` (determinismo por semilla, píxeles distintos de la base) |
+| Voz + efectos de voz | `VoiceRecorder` (tomas, re-grabación) · `audio/voiceFx.ts` (gate → EQ/comp → pitch granular → distorsión → delay → reverb IR sembrada), cache por firma | E2E `audio` «grabar voz con el micrófono falso crea asset y clip» |
+| Música paramétrica | `audio/musicGenerator.ts` sembrado con mulberry32, síntesis a nivel de sample | `tests/audio.test.ts` (mismos bytes con la misma semilla) · E2E `audio` |
+| Mezclador | `audio/mixGraph.ts`: curvas de volumen/pan por keyframe, fades, ganancia/pan por pista, ducking (0.3, rampa 0.18 s), compartidas en vivo y offline | `tests/audio.test.ts` · E2E `audio` «el máster WAV… respeta el ducking» |
+| Captura avanzada | `capture/captureAids.ts` + `CaptureStudio`: capabilities reales, histograma, zebras, peaking, áreas seguras, onion siguiente, wake lock, inserción tras el frame seleccionado | E2E `capture` (3 tests) |
+| Exportación completa | `exportGeometry.ts` (fit/rango/estimación) · `webcodecsExporter` (alfa VP9, `StreamTarget`, `writable.abort()` en cancelación) · `ExportModal` (resolución personalizada saneada, fondo, estimación visible) | `tests/exportGeometry.test.ts` · E2E `exporting` (4 tests, archivos reabiertos y verificados) |
+| Rendimiento | chunks de arranque < 400 kB (verificado contra `dist/index.html`), mediabunny/zip.js/OpenCV perezosos, `__stmprStore` sólo DEV/bandera E2E, evicción de `blobStore` | build limpio de `INEFFECTIVE_DYNAMIC_IMPORT` · E2E usa la bandera `stmpr.e2e` |
 
-**Deuda concreta detectada y no resuelta**
-- `tsconfig.tsbuildinfo` no está en el índice de Git (verificado: no aparece en
-  `git ls-files`), así que ese punto de la auditoría no requería acción.
-- El aviso `INEFFECTIVE_DYNAMIC_IMPORT` de `src/audio/engine.ts` sigue presente: el
-  módulo se importa estáticamente desde siete sitios, así que el import dinámico de
-  `projectRepository` no separa nada.
-- El chunk inicial es de ~540 kB minificado (~168 kB gzip), por encima del objetivo
-  de 400 kB.
+### Defectos reales encontrados y corregidos durante las fases 2–8
+
+1. **Deadlock del `then` de emscripten (OpenCV.js).** El objeto `cv` expone un
+   `then` que se devuelve a sí mismo; resolver una Promise con él recursa para
+   siempre en la cola de microtareas y congela la pestaña sin error. Se elimina
+   `then` antes de resolver (`ai-tools/opencv.ts`). Encontrado porque el E2E de
+   GrabCut colgaba la página entera.
+2. **Matte vacío cacheado para siempre.** El primer render tras asignar
+   `mask.bitmapBlobId` ocurría antes de decodificar el PNG; el matte vacío quedaba
+   cacheado bajo una firma que no cambiaba al llegar el bitmap. La firma ahora
+   incluye el estado de decodificación y `prepareFrame` espera el matte
+   (`ensureMaskBitmap`) para que la exportación nunca componga sin él.
+3. **Mediana par sesgada en el tracker.** Con 2 features, `sorted[len/2]` elegía
+   siempre el peor desplazamiento; un solo matching falso arrastraba dy medio
+   frame. Mediana real (promedio del par central) + validación ida-vuelta.
+4. **Frames exportados idénticos** (`prepareFrame` preview vs `renderFrame` exact)
+   — ya documentado en §5, detectado por la verificación de movimiento.
+5. **«Nuevo proyecto» no quedaba registrado como abierto** — detectado por
+   `e2e/archive.spec.ts`, corregido en la suscripción de autosave.

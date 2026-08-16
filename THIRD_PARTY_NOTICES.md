@@ -18,6 +18,13 @@ de este repositorio.
 | @dnd-kit/sortable | 10.0.0 | https://github.com/clauderic/dnd-kit | MIT | Listas ordenables de la tira de frames |
 | @dnd-kit/utilities | 3.2.2 | https://github.com/clauderic/dnd-kit | MIT | Utilidades de transformación para dnd-kit |
 | lucide-react | 1.31.0 | https://github.com/lucide-icons/lucide | ISC | Iconografía |
+| react-moveable | 0.56.0 | https://github.com/daybrush/moveable | MIT | Handles de transformación directamente sobre el visor (mover, escalar, rotar) |
+
+## Recursos vendidos con el build (`public/vendor/`)
+
+| Recurso | Versión | Origen | Licencia | Detalle |
+| --- | --- | --- | --- | --- |
+| OpenCV.js | 4.13.0 | https://docs.opencv.org/4.x/opencv.js (build oficial) | Apache-2.0 | Vendorizado en `public/vendor/opencv/opencv-4.13.0.js` (10 964 323 bytes, SHA-256 `63366510248adf3a7eddf3e793dd825404efb7df3749f4d6f8557c7fa4ca8aa0`) y servido **desde el propio origen** — nunca desde CDN en producción. Se carga perezosamente la primera vez que se usa GrabCut o el seguimiento de objetos (`cv.grabCut`, `cv.goodFeaturesToTrack`, `cv.calcOpticalFlowPyrLK`) |
 
 ## Dependencias de desarrollo
 
@@ -38,17 +45,15 @@ de este repositorio.
 
 ## Dependencias evaluadas y **no** incorporadas
 
-Las siguientes bibliotecas estaban autorizadas por la especificación pero **no** se
-han instalado, porque las funciones que las requieren no están implementadas. No
-aparecen en `package.json` ni en el bundle:
+Las siguientes bibliotecas estaban autorizadas por la especificación pero se
+descartaron con una decisión técnica documentada. No aparecen en `package.json`
+ni en el bundle:
 
-| Biblioteca | Licencia | Función que la necesitaría |
+| Biblioteca | Licencia | Decisión |
 | --- | --- | --- |
-| OpenCV.js | Apache-2.0 | Máscaras con GrabCut y seguimiento por flujo óptico |
-| react-moveable | MIT | Handles de transformación en el visor |
-| PixiJS | MIT | Backend GPU para efectos y partículas |
-| Tone.js | MIT | Efectos de voz y música procedimental paramétrica |
-| onnxruntime-web + SAM 2 | MIT / Apache-2.0 | Segmentación automática por modelo |
+| PixiJS | MIT | Descartada: mantener implementaciones duplicadas Canvas 2D + GPU rompería la paridad obligatoria previsualización = exportación. El compositor Canvas 2D **es** la implementación única, usada por el reproductor y por ambos exportadores |
+| Tone.js | MIT | Descartada: los efectos de voz y la música paramétrica se sintetizan con Web Audio puro (grafos `OfflineAudioContext` deterministas), que renderiza idéntico en vivo y en la exportación; la gestión de contexto de Tone.js entra en conflicto con la captura de audio del exportador |
+| onnxruntime-web + SAM 2 | MIT / Apache-2.0 | No integrada: la especificación contempla GrabCut como alternativa terminada a la segmentación por modelo, y es la implementada. Un checkpoint SAM 2 (~150 MB) contradice el objetivo local-first ligero |
 
 ## Recursos
 

@@ -8,9 +8,12 @@ export default defineConfig({
     target: 'es2022',
     rollupOptions: {
       output: {
-        // Split the startup bundle so the app chunk stays under the 400 kB budget.
-        // These groups load in parallel on first paint but cache independently, and
-        // heavy media libraries (mediabunny, zip.js) stay lazy as before.
+        // Split the startup bundle so every eager chunk stays under the 400 kB
+        // budget (verify against the scripts referenced by dist/index.html).
+        // Heavy media libraries stay OUT of the startup graph entirely:
+        // mediabunny (~650 kB, demuxer/muxer — triggers Vite's 500 kB warning but
+        // is a lazy monolith that cannot be split further), zip.js and OpenCV.js
+        // all load on first use.
         manualChunks(id: string) {
           if (id.includes('node_modules')) {
             if (id.includes('react-dom') || id.includes('/react/') || id.includes('scheduler')) {
@@ -21,6 +24,7 @@ export default defineConfig({
             if (id.includes('react-moveable') || id.includes('@daybrush') || id.includes('@scena')) {
               return 'moveable'
             }
+            if (id.includes('mediabunny')) return 'mediabunny'
           }
           return undefined
         },

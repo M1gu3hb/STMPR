@@ -55,8 +55,22 @@ npm run dev      # http://localhost:5173
   con barra espaciadora. Requiere HTTPS o localhost.
 
 **Edición y rangos de fuente**
-- Timeline multipista (3 vídeo + 2 audio) con arrastre entre pistas compatibles,
-  imán a bordes y playhead, zoom, **trim izquierdo/derecho** y **split (tecla S)**.
+- Timeline multipista con **pistas dinámicas**: añadir/quitar/reordenar pistas de
+  vídeo y audio (siempre queda al menos una de cada tipo), arrastre entre pistas
+  compatibles, imán a bordes y playhead, zoom, **trim izquierdo/derecho** y
+  **split (tecla S)**. El panel del timeline es **redimensionable** arrastrando su
+  borde superior, y la tira de frames está **virtualizada** (soporta cientos de
+  fotos sin degradar el desplazamiento).
+- **Multi-selección de clips** (Ctrl/Shift+clic), copiar/pegar (Ctrl+C/Ctrl+V) en
+  el playhead, **marcadores** con nombre en la regla, y **área de trabajo In/Out**
+  (I/O) que acota reproducción en bucle y exportación.
+- **Handles de transformación sobre el visor** (react-moveable): mover, escalar y
+  rotar el clip seleccionado directamente en la vista previa, con la misma
+  matemática que el inspector.
+- **Keyframes por clip** (posición, escala, rotación, opacidad, volumen, pan) con
+  easing lineal/entrada/salida/ambos/escalón; al dividir un clip los valores del
+  corte se **hornean** en ambas mitades. Cuando una propiedad tiene keyframes, los
+  controles del inspector escriben un keyframe en el playhead (regla NLE estándar).
 - **Rango de fuente explícito por clip.** Un clip recién creado *sigue a su asset*:
   importar más fotos o alargar un hold lo alarga. Al dividir o recortar, el rango
   queda **fijado** — las dos mitades suman exactamente el rango original — y a
@@ -88,6 +102,21 @@ npm run dev      # http://localhost:5173
   con fondos planos (cartulina, pared lisa, pantalla verde) y lo dice cuando el
   fondo no es uniforme. **No hay segmentación por modelo** en esta versión.
 
+**Máscaras, GrabCut y seguimiento (OpenCV.js local)**
+- **Máscaras vectoriales no destructivas** dibujadas sobre el visor: rectángulo,
+  elipse, polígono, pincel y borrador, en coordenadas del medio (siguen al clip
+  aunque esté rotado, escalado o recortado), con feather, expandir/contraer,
+  invertir y vista de matte.
+- **GrabCut** (OpenCV.js 4.13.0 oficial, vendorizado y servido desde el propio
+  origen, carga perezosa de ~10,5 MB): rodea el sujeto con un recuadro, refina con
+  trazos de sujeto/fondo, y el matte resultante se guarda como blob PNG del
+  proyecto — persiste, viaja en el `.stmpr` y se aplica idéntico en la exportación.
+- **Seguimiento de objetos** por flujo óptico Lucas-Kanade con validación
+  ida-vuelta (un matching falso no sobrevive al viaje de regreso), re-detección
+  automática de features y confianza real por frame. La trayectoria es
+  serializable y puede aplicarse a la **transformación** del clip o al
+  **desplazamiento de su máscara**, con corrección manual (nudge) por punto.
+
 **Vídeo importado**
 - Decodificación **por asset** con acceso aleatorio por timestamp (mediabunny
   `CanvasSink`), con cache LRU de frames y sinks separados para vista previa
@@ -99,14 +128,42 @@ npm run dev      # http://localhost:5173
   inspector.
 
 **Efectos y sonido**
-- 30 efectos procedurales en Canvas 2D (overlay/cámara/post) — vienen de la base
-  anterior del proyecto, no son trabajo nuevo de esta iteración.
+- **50 efectos procedurales** en Canvas 2D (overlay/cámara/post): los 30 de la base
+  más 20 nuevos (aura eléctrica, estela de imágenes, carga de energía, lluvia,
+  nieve, niebla, glitch, VHS, medios tonos, viñeta animada…), con parámetro de
+  **modo de fusión** donde aplica. Canvas 2D es la implementación única: el visor
+  y ambos exportadores dibujan con el mismo código (paridad garantizada), por eso
+  **no** hay backend PixiJS duplicado.
 - **Semilla por clip** (`effectSeed`), persistida: dos clips del mismo efecto ya no
   dibujan el mismo patrón; al dividir, ambas mitades conservan la semilla.
 - Sonidos y pistas musicales **sintetizados** con Web Audio — cero samples, cero
   derechos de terceros; las formas de onda del timeline son reales.
 - El bucle es una propiedad explícita del clip. Los lechos de música y ambiente se
   crean con bucle activado; el resto suena una vez.
+
+**Voz, música paramétrica y mezclador**
+- **Grabación de voz** con el micrófono (toma por toma, con re-grabación) que
+  entra al timeline como clip de audio normal.
+- **Efectos de voz** pre-renderizados con Web Audio puro (offline, deterministas):
+  robot, monstruo, ardilla, eco, radio, cueva… El buffer procesado se cachea por
+  firma y suena idéntico en reproducción y exportación.
+- **Música paramétrica**: generador determinista por semilla (estilo, tempo,
+  intensidad, duración) sintetizado a nivel de sample — regenerar con la misma
+  semilla produce exactamente los mismos bytes.
+- **Mezclador real por pista**: ganancia, pan, solo y mute, **ducking** automático
+  de la música bajo la voz (–balance configurable) y medidor de nivel del máster.
+  Las curvas de mezcla (`mixGraph.ts`) son las mismas en vivo y en la exportación.
+
+**Captura avanzada**
+- Controles de cámara reales vía `MediaTrackCapabilities`: exposición, ISO,
+  balance de blancos, enfoque y zoom cuando el hardware los expone (sliders sólo
+  si existen — nada de controles falsos).
+- Ayudas de composición: **histograma RGB en vivo, zebras de sobreexposición,
+  focus peaking, áreas seguras** y cuadrícula; onion skin también respecto al
+  **frame siguiente** (para animar hacia atrás), y **Wake Lock** para que la
+  pantalla no se apague en sesiones largas.
+- Las capturas se insertan **después del frame seleccionado** en la tira (no
+  siempre al final).
 
 **Persistencia**
 - **Autosave con estado honesto**: `Cambios sin guardar` → `Guardando…` →
@@ -133,8 +190,16 @@ npm run dev      # http://localhost:5173
 - Conmutador **Incluir audio / Sin audio**. Una exportación muda no exige un
   codificador de audio ni cae al fallback en tiempo real por ese motivo.
 - Fallback **MediaRecorder**, marcado en la interfaz como grabación en tiempo real.
-- Resoluciones 720p / 1080p / 4K / 1080×1920 (9:16) / 1080×1080 (1:1); FPS 6–30;
-  calidades Standard/High/Maximum.
+- Resoluciones 720p / 1080p / 4K / 1080×1920 (9:16) / 1080×1080 (1:1) y
+  **resolución personalizada** (pares, 16–7680, saneada); FPS 6–30; calidades
+  Standard/High/Maximum.
+- **Ajuste del lienzo** (cover/contain/stretch), **color de fondo** de la
+  exportación y **WebM con canal alfa** (VP9, cuando el navegador lo soporta —
+  detectado de verdad con `alphaExportAvailable()`, nunca prometido a ciegas).
+- **Rango de exportación**: proyecto completo o el área In→Out del timeline.
+- **Estimación de memoria** antes de exportar (aviso >800 MB, rechazo >3 GB) y
+  **streaming directo a disco** (`showSaveFilePicker` + `StreamTarget`) para no
+  retener el archivo entero en RAM.
 - PNG del frame actual, secuencia PNG numerada en ZIP y máster de audio WAV.
 - Un proyecto vacío **no puede exportar** (nada de segundos negros).
 
@@ -168,11 +233,15 @@ src/
                           importación, drawable.ts (dimensiones reales de cualquier
                           fuente) y videoDecoder.ts (decodificación por asset)
   persistence/            Dexie: base de datos, repositorio, cola de medios, autosave
-  player/                 Compositor (renderFrame/prepareFrame), motor, visor
-  timeline/               Timeline multipista, clips, waveforms, trim
-  capture/                Estudio de cámara (getUserMedia + onion skin)
-  effects/                Catálogo + renderers procedurales deterministas
-  audio/                  Síntesis, motor Web Audio, biblioteca
+  player/                 Compositor (renderFrame/prepareFrame), motor, visor,
+                          MaskOverlay (dibujo de máscaras), TransformOverlay
+  timeline/               Timeline multipista, clips, waveforms, trim, marcadores
+  capture/                Estudio de cámara (getUserMedia + capabilities + ayudas)
+  effects/                Catálogo (50) + renderers procedurales deterministas
+  ai-tools/               Chroma, detección de fondo, máscaras (maskRenderer),
+                          GrabCut y tracker LK sobre OpenCV.js vendorizado
+  audio/                  Síntesis, motor Web Audio, mixGraph (curvas compartidas
+                          vivo/exportación), efectos de voz, música paramétrica
   export/                 WebCodecs (mediabunny), MediaRecorder, PNG/ZIP, WAV, .stmpr
   panels/, editor/, ui/   Interfaz
 e2e/                      Suite Playwright (fixtures generadas por el propio test)
@@ -234,6 +303,12 @@ pista de audio y los píxeles de frames representativos.
 | `e2e/video.spec.ts` | croma sobre vídeo importado, exportación verificada al reabrirla, audio embebido con/sin audio, dos clips del mismo asset con offsets distintos |
 | `e2e/ranges.spec.ts` | split + edición de holds sin solapamiento, borrado de frames tras split, clamp del trim |
 | `e2e/archive.spec.ts` | roundtrip `.stmpr`, archivo corrupto rechazado, exportación que falla por medio ausente |
+| `e2e/editorPro.spec.ts` | pistas dinámicas, multi-selección/copiar/pegar, marcadores, In/Out, panel redimensionable, handles de transformación, keyframes |
+| `e2e/masking.spec.ts` | máscara dibujada que recorta píxeles de verdad, GrabCut con matte persistido como blob, tracking del objeto en movimiento con trayectoria verificada |
+| `e2e/effects.spec.ts` | efectos nuevos renderizando píxeles distintos de la base, determinismo por semilla |
+| `e2e/audio.spec.ts` | grabación de voz con micrófono falso, música paramétrica determinista/editable/en bucle, máster WAV con ducking del modelo |
+| `e2e/capture.spec.ts` | histograma/zebras/peaking/áreas seguras activos sin errores, revisión y repetición de la última captura, intervalómetro sin solapes |
+| `e2e/exporting.spec.ts` | resolución personalizada + contain (barras reales, no estirado), rango In→Out con la duración exacta, secuencia PNG con resolución y rango, cancelación que libera el pipeline |
 
 ## Formato `.stmpr`
 
@@ -252,23 +327,27 @@ intactos) y `thumbnails/`.
 
 ## Limitaciones conocidas
 
-- **No hay seguimiento de objetos ni segmentación por modelo.** No están
-  implementados y **no aparecen en la interfaz**: la sección "Seguir objeto" era un
-  prototipo que sólo mostraba un aviso y ha sido eliminada, igual que el placeholder
-  `segmentSubject`. Ambas cosas *sí* son técnicamente posibles en el navegador
-  (OpenCV.js, onnxruntime-web servidos desde el mismo origen); simplemente no están
-  hechas todavía.
-- **No hay máscaras, keyframes, pistas dinámicas, voz grabada, música paramétrica
-  ni handles de transformación en el visor.** Ver [AUDIT_STATUS.md](./AUDIT_STATUS.md).
+- **No hay segmentación por modelo (SAM 2).** La especificación la contemplaba con
+  GrabCut como alternativa terminada, y GrabCut **es** lo implementado: rodeas al
+  sujeto, refinas con trazos y obtienes un matte persistente. Integrar SAM 2
+  exigiría distribuir un checkpoint de ~150 MB, contrario al objetivo local-first
+  ligero. La decisión está documentada en
+  [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
+- El seguimiento de objetos estima **traslación** (dx/dy por frame). No estima
+  rotación ni escala del objeto; para eso están los keyframes.
+- GrabCut segmenta **el frame actual** y aplica ese matte a todo el clip (o combina
+  con la trayectoria del tracking). No re-segmenta frame a frame.
 - No hay time-stretch: cambiar la velocidad de un vídeo cambia el tono de su audio.
   El inspector lo avisa en vez de fingir lo contrario.
 - La exportación WebCodecs depende de los códecs del navegador; sin encoder, el
-  fallback MediaRecorder graba **en tiempo real**.
+  fallback MediaRecorder graba **en tiempo real**. El WebM con canal alfa exige
+  VP9 con soporte de alfa (Chromium lo tiene; el modal lo detecta antes de
+  ofrecerlo).
 - La cámara y el micrófono requieren HTTPS o localhost (política del navegador).
+- Los controles de cámara avanzados (exposición, ISO, enfoque…) sólo aparecen si
+  `MediaTrackCapabilities` los expone; muchas webcams no exponen ninguno.
 - El croma sobre vídeo re-lee píxeles por frame. La vista previa usa un proxy de
   960 px para que sea fluida; la exportación paga el coste completo a propósito.
-- El panel de timeline tiene altura fija (264 px) y la tira de frames no está
-  virtualizada: con muchos cientos de fotos el desplazamiento se resiente.
 
 ## Licencias
 
