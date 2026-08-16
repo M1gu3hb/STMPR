@@ -1,10 +1,15 @@
 import { MousePointer2, Trash2 } from 'lucide-react'
-import { useStore, assetTicks, findAsset } from '../state/store.ts'
+import {
+  useStore,
+  assetTicks,
+  findAsset,
+  retimeClipForAsset,
+  sourceLimitsFor,
+} from '../state/store.ts'
 import { getEffect } from '../effects/catalog.ts'
 import { TEXT_FONTS } from '../text/presets.ts'
 import { DEFAULT_TRANSFORM } from '../state/factories.ts'
 import { resizeClipRight } from '../state/clipOps.ts'
-import { ticksDuration } from '../core/time.ts'
 import { ColorField, EmptyHint, SectionTitle, Segmented, Slider } from '../ui/primitives'
 import type { Clip } from '../state/types.ts'
 
@@ -31,11 +36,14 @@ function MediaProperties({ clip }: { clip: Clip }) {
   const ticks = assetTicks(findAsset(project, clip.assetId))
   const remainingTicks = Math.max(0, ticks - Math.floor(clip.sourceTickOffset ?? 0))
 
-  /** For sequences, duration is derived: change speed and the duration follows. */
+  /**
+   * Duration is derived from the source window, not stored independently: changing
+   * speed re-times the clip through the same rules split and trim use, so a pinned
+   * (split/trimmed) clip keeps showing exactly its own range.
+   */
   const setSpeed = (speed: number) => {
-    if (clip.kind === 'sequence' && remainingTicks > 0) {
-      const fps = clip.fps ?? project.fps
-      updateClip(clip.id, { speed, duration: ticksDuration(remainingTicks, fps, speed) })
+    if (clip.assetId) {
+      updateClip(clip.id, retimeClipForAsset(project, { ...clip, speed }))
     } else {
       updateClip(clip.id, { speed, duration: clip.duration })
     }
@@ -113,7 +121,11 @@ function MediaProperties({ clip }: { clip: Clip }) {
             step={0.05}
             value={clip.duration}
             onCommit={pushHistory}
-            onChange={(duration) => updateClip(clip.id, { duration })}
+            // Goes through the same clamp as an edge drag: the slot can never
+            // reserve more time than the medium behind it actually has.
+            onChange={(duration) =>
+              updateClip(clip.id, resizeClipRight(clip, duration, sourceLimitsFor(project, clip)))
+            }
             format={(v) => `${v.toFixed(2)} s`}
           />
         )}

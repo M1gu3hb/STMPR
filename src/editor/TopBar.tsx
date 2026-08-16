@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import {
   Check,
   CloudAlert,
+  Dot,
   Download,
   FilePlus2,
   FolderOpen,
@@ -59,6 +60,12 @@ function SaveIndicator() {
   if (status === 'idle') return null
 
   const map: Record<Exclude<SaveStatus, 'idle'>, { icon: React.ReactNode; text: string; cls: string; hint: string }> = {
+    unsaved: {
+      icon: <Dot size={11} />,
+      text: 'Cambios sin guardar',
+      cls: 'text-ink-faint',
+      hint: 'Hay ediciones que todavía no se han escrito en disco.',
+    },
     saving: {
       icon: <Loader2 size={11} className="animate-spin" />,
       text: 'Guardando…',

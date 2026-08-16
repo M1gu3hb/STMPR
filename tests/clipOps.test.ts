@@ -41,11 +41,38 @@ test('left-trim outward (negative delta) restores previously trimmed source', ()
   assert.equal(patch.sourceTickOffset, 0)
 })
 
-test('left-trim outward clamps at the timeline origin and at source tick zero', () => {
+/**
+ * Corrected expectation.
+ *
+ * This test used to assert `start === 0`: dragging the left edge outwards moved the
+ * clip to the timeline origin even when only 2 source ticks were left to recover.
+ * That reserved 0.5 s of timeline backed by 0.167 s of footage — the clip showed
+ * frames that do not exist. The rule now is that the outward drag stops at source
+ * tick zero, so the edge lands wherever the recovered source puts it (and never
+ * before the timeline origin).
+ */
+test('left-trim outward stops at source tick zero, not at the timeline origin', () => {
   const clip = seq({ start: 0.5, duration: 3, sourceTickOffset: 2 })
   const patch = trimClipLeft(clip, -2)
-  assert.equal(patch.start, 0)
-  assert.equal(patch.sourceTickOffset, 0)
+
+  assert.equal(patch.sourceTickOffset, 0) // toda la fuente disponible, ni un tick más
+  // 36 ticks + los 2 recuperados = 38 ticks a 12 fps.
+  assert.ok(Math.abs((patch.duration ?? 0) - 38 / 12) < 1e-9)
+  // El borde se mueve exactamente lo que la fuente permite: 2 ticks = 1/6 s.
+  assert.ok(Math.abs((patch.start ?? -1) - (0.5 - 2 / 12)) < 1e-9)
+  assert.ok((patch.start ?? -1) >= 0)
+})
+
+test('left-trim outward nunca deja el clip antes del origen del timeline', () => {
+  // Mucha fuente por recuperar (60 ticks) pero el clip empieza casi en cero.
+  const clip = seq({ start: 0.1, duration: 3, sourceTickOffset: 60 })
+  const patch = trimClipLeft(clip, -5)
+
+  assert.ok((patch.start ?? -1) >= 0)
+  // Se movió hacia la izquierda, pero cuantizado a la rejilla de ticks (1/12 s):
+  // el borde cae en un frame real, no en un punto arbitrario.
+  assert.ok((patch.start ?? 1) < 0.1)
+  assert.equal(patch.sourceTickOffset, 59)
 })
 
 test('left-trim of video/audio advances sourceStartSec by delta×speed', () => {

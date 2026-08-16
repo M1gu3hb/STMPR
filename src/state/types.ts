@@ -99,12 +99,35 @@ export interface Clip {
   // --- source mapping (what makes split/trim real instead of a restart) ---
   /** Sequences: first source tick this clip shows (ticks = hold-expanded frames). */
   sourceTickOffset?: number
+  /**
+   * Sequences: how many source ticks this clip shows.
+   *
+   * This is the field whose absence caused clips to swallow the whole asset: any
+   * frame edit re-timed *every* clip to "offset → end of asset", so the right half
+   * of a split grew over its neighbour. A clip with an explicit span keeps it.
+   * Undefined means "follow the asset" — see {@link Clip.followAsset}.
+   */
+  sourceTickDuration?: number
   /** Video & audio: seconds into the source where this clip begins. */
   sourceStartSec?: number
+  /** Video & audio: how many seconds of source this clip consumes. */
+  sourceSpanSec?: number
+  /**
+   * True while the clip mirrors the whole remaining asset: adding photos or
+   * changing holds extends it. Split and trim clear it, pinning the range.
+   */
+  followAsset?: boolean
+  /**
+   * Explicit repeat. A slot longer than the available source shows the missing
+   * range as empty unless this is set — duration is never silently invented.
+   */
+  loop?: boolean
   /** Effects: seconds of the effect's life already elapsed when this clip starts. */
   phaseOffsetSec?: number
   /** Effects: the full conceptual length; progress = (local+phase)/sourceDurationSec. */
   sourceDurationSec?: number
+  /** Stable per-clip randomness for effects; split keeps it, a new effect gets its own. */
+  effectSeed?: number
 
   // --- visual media (sequence | video | image) ---
   assetId?: string

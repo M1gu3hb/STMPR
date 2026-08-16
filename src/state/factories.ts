@@ -39,6 +39,10 @@ export function makeSequenceClip(options: {
     start: options.start,
     duration: ticksDuration(options.ticks, options.fps, speed),
     sourceTickOffset: 0,
+    // A brand-new clip tracks its whole asset: importing more photos or changing a
+    // hold should lengthen it. Split and trim pin the range and clear this.
+    followAsset: true,
+    loop: false,
     assetId: options.assetId,
     fps: options.fps,
     speed,
@@ -82,6 +86,8 @@ export function makeVideoClip(options: {
     start: options.start,
     duration: options.duration,
     sourceStartSec: 0,
+    followAsset: true,
+    loop: false,
     assetId: options.assetId,
     speed: 1,
     transform: { ...DEFAULT_TRANSFORM },
@@ -107,6 +113,10 @@ export function makeEffectClip(
     phaseOffsetSec: 0,
     sourceDurationSec: duration,
     effectId,
+    // Per-clip seed, persisted with the project. Two "impact" clips must not
+    // render the identical debris pattern just because they share an effect id;
+    // split copies the seed so both halves stay one continuous animation.
+    effectSeed: Math.floor(Math.random() * 0x7fffffff),
     params: { ...(def?.defaults ?? { intensity: 0.6, size: 0.5, color: '#5b8cff', x: 0.5, y: 0.5 }) },
     ...overrides,
     ...(overrides.duration !== undefined ? { sourceDurationSec: overrides.duration } : {}),

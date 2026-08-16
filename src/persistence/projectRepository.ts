@@ -329,7 +329,14 @@ export async function restoreProjectRuntime(project: Project): Promise<RestoreRe
  *                      memory and retryable; the project is NOT safe to lose.
  *  - `error`         — the project row itself could not be written.
  */
-export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'pending-media' | 'media-error'
+export type SaveStatus =
+  | 'idle'
+  | 'unsaved'
+  | 'saving'
+  | 'saved'
+  | 'error'
+  | 'pending-media'
+  | 'media-error'
 
 let saveStatus: SaveStatus = 'idle'
 const statusListeners = new Set<() => void>()
@@ -358,8 +365,16 @@ export function useSaveStatus(): SaveStatus {
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let savingNow: Promise<boolean> | null = null
 
-/** Debounced autosave — call on every project change. */
+/**
+ * Debounced autosave — call on every project change.
+ *
+ * The status flips to `unsaved` *immediately*, before the debounce. Without that,
+ * the indicator kept showing the previous "Guardado" while unwritten edits piled
+ * up, which is precisely the lie this pass is removing (and what made the
+ * persistence E2E flaky: it saw a stale "Guardado" and reloaded early).
+ */
 export function scheduleAutosave(getProject: () => Project, delayMs = 900) {
+  setStatus('unsaved')
   if (saveTimer) clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
     saveTimer = null

@@ -12,12 +12,17 @@ import { PROJECT_SCHEMA_VERSION } from './types.ts'
 import { assetRegistry } from '../media/assetRegistry.ts'
 import { disposeVideoDecoder } from '../media/videoDecoder.ts'
 import { clearChromaCache, dropChromaCache } from '../ai-tools/chromaKey.ts'
+import { splitSourceOffsets, totalTicks } from '../core/time.ts'
+import type { SourceLimits } from './clipOps.ts'
 import {
-  frameIndexAt,
-  splitSourceOffsets,
-  ticksDuration,
-  totalTicks,
-} from '../core/time.ts'
+  avRange,
+  avSourceTime,
+  retimeAvClip,
+  retimeSequenceClip,
+  sequenceTickAt,
+  splitAvRange,
+  splitSequenceRange,
+} from './sourceRange.ts'
 
 const HISTORY_LIMIT = 60
 
@@ -194,8 +199,10 @@ export const useStore = create<StoreState>((set, get) => ({
         clips: s.project.clips.map((c) => {
           const start = c.start * factor
           if (c.kind === 'sequence' && c.assetId) {
+            // The source window is untouched; only its playback rate changes, so a
+            // split clip keeps exactly the ticks it was showing.
             const ticks = assetTicks(findAsset(s.project, c.assetId))
-            return { ...retimeSequence(c, fps, ticks), start }
+            return { ...retimeSequenceClip(c, fps, ticks), start }
           }
           if (c.kind === 'effect') {
             return {
@@ -207,9 +214,13 @@ export const useStore = create<StoreState>((set, get) => ({
                 c.sourceDurationSec !== undefined ? c.sourceDurationSec * factor : undefined,
             }
           }
+          if (c.kind === 'audio' && c.assetId) {
+            // Recorded audio has a real length: stretching its slot would either
+            // silence-pad or loop it. Keep the range, move the beat.
+            return { ...c, start }
+          }
           if (c.kind === 'audio' || c.kind === 'text' || c.kind === 'image') {
-            // Looped beds and titles stretch with the film; one-shot SFX simply
-            // reserve the same beat with a longer/shorter slot.
+            // Synthesised beds and titles are generated to fit, so they stretch.
             return { ...c, start, duration: c.duration * factor }
           }
           // Real-time video footage keeps its natural duration.
@@ -288,16 +299,30 @@ export const useStore = create<StoreState>((set, get) => ({
 
     get().pushHistory()
     const leftDuration = time - clip.start
-    const left: Clip = { ...clip, duration: leftDuration }
+    let left: Clip = { ...clip, duration: leftDuration }
     // The right half continues from where the left half stops — real source
-    // offsets per clip kind, not a restart (see splitSourceOffsets).
-    const right: Clip = {
+    // offsets per clip kind, not a restart.
+    let right: Clip = {
       ...clip,
       ...splitSourceOffsets(clip, leftDuration),
       id: uid('clip'),
       start: time,
       duration: clip.duration - leftDuration,
       name: `${clip.name} (2)`,
+    }
+
+    // Asset-backed clips also get a *pinned span*: without it, the next frame edit
+    // would grow both halves back to "offset → end of asset" and overlap them.
+    if (clip.kind === 'sequence' && clip.assetId) {
+      const ticks = assetTicks(findAsset(project, clip.assetId))
+      const split = splitSequenceRange(clip, leftDuration, ticks)
+      left = { ...left, ...split.left }
+      right = { ...right, ...split.right }
+    } else if ((clip.kind === 'video' || clip.kind === 'audio') && clip.assetId) {
+      const seconds = assetSeconds(project, clip.assetId)
+      const split = splitAvRange(clip, leftDuration, seconds)
+      left = { ...left, ...split.left }
+      right = { ...right, ...split.right }
     }
     if (clip.kind === 'effect') {
       const total = clip.sourceDurationSec ?? clip.duration + (clip.phaseOffsetSec ?? 0)
@@ -382,9 +407,13 @@ export const useStore = create<StoreState>((set, get) => ({
   selectFrames: (ids) => set({ selectedFrameIds: ids }),
 
   /**
-   * Applies a frame-list edit to a sequence asset, then re-times every clip that
-   * uses it so timeline duration always matches the panel ("los cambios deben
-   * reflejar inmediatamente la duración").
+   * Applies a frame-list edit to a sequence asset, then re-times the clips that use
+   * it so the timeline agrees with the panel.
+   *
+   * Only clips that still *follow* the asset change length. A split or trimmed clip
+   * keeps its pinned window and is merely clamped into what survived the edit —
+   * that is the difference between "adding a photo lengthens my shot" and "editing
+   * a hold makes two scenes overlap".
    */
   updateFrames: (assetId, updater) => {
     get().pushHistory()
@@ -400,7 +429,7 @@ export const useStore = create<StoreState>((set, get) => ({
           assets: s.project.assets.map((a) => (a.id === assetId ? nextAsset : a)),
           clips: s.project.clips.map((c) =>
             c.kind === 'sequence' && c.assetId === assetId
-              ? retimeSequence(c, c.fps ?? s.project.fps, ticks)
+              ? retimeSequenceClip(c, c.fps ?? s.project.fps, ticks)
               : c,
           ),
         }),
@@ -448,11 +477,9 @@ export function releaseUnreachableRuntimes(state: {
   }
 }
 
-function retimeSequence(clip: Clip, fps: number, ticks: number): Clip {
-  if (ticks <= 0) return { ...clip, fps, duration: 0 }
-  const offset = Math.max(0, Math.floor(clip.sourceTickOffset ?? 0))
-  const remaining = Math.max(0, ticks - offset)
-  return { ...clip, fps, duration: ticksDuration(remaining, fps, clip.speed ?? 1) }
+/** Asset duration in seconds for video/audio clips, or 0 when there is no asset. */
+function assetSeconds(project: Project, assetId: string | undefined): number {
+  return findAsset(project, assetId)?.duration ?? 0
 }
 
 /**
@@ -478,10 +505,50 @@ export function clipsAt(project: Project, trackId: string, time: number): Clip[]
   )
 }
 
-/** Local-time → source tick for a sequence clip (holds + offset + speed aware). */
-export function clipSourceTick(clip: Clip, localTime: number): number {
-  return (
-    frameIndexAt(localTime, clip.fps ?? 12, clip.speed ?? 1) +
-    Math.max(0, Math.floor(clip.sourceTickOffset ?? 0))
-  )
+/**
+ * Local-time → source tick for a sequence clip (holds + offset + span + speed).
+ * Pass `assetTicks` so a pinned clip stops at the end of its own window instead of
+ * running into the next scene's photographs.
+ */
+export function clipSourceTick(clip: Clip, localTime: number, assetTicks?: number): number {
+  return sequenceTickAt(clip, localTime, assetTicks)
+}
+
+/** Local-time → source second for a video/audio clip (offset + span + speed). */
+export function clipSourceSeconds(
+  clip: Clip,
+  localTime: number,
+  assetDuration?: number,
+): number {
+  return avSourceTime(clip, localTime, assetDuration)
+}
+
+/** The clamped source window of a video/audio clip, for the inspector and export. */
+export function clipAvRange(project: Project, clip: Clip) {
+  return avRange(clip, assetSeconds(project, clip.assetId))
+}
+
+/**
+ * How much source a clip can reach, for trim clamping. Synthesised sounds and
+ * effects have no measurable medium and come back unbounded on purpose.
+ */
+export function sourceLimitsFor(project: Project, clip: Clip): SourceLimits {
+  if (clip.kind === 'sequence' && clip.assetId) {
+    return { ticks: assetTicks(findAsset(project, clip.assetId)) }
+  }
+  if ((clip.kind === 'video' || clip.kind === 'audio') && clip.assetId) {
+    return { seconds: assetSeconds(project, clip.assetId) }
+  }
+  return {}
+}
+
+/** Re-derives an asset-backed clip after its asset changed length. */
+export function retimeClipForAsset(project: Project, clip: Clip): Clip {
+  if (clip.kind === 'sequence' && clip.assetId) {
+    return retimeSequenceClip(clip, clip.fps ?? project.fps, assetTicks(findAsset(project, clip.assetId)))
+  }
+  if ((clip.kind === 'video' || clip.kind === 'audio') && clip.assetId) {
+    return retimeAvClip(clip, assetSeconds(project, clip.assetId))
+  }
+  return clip
 }

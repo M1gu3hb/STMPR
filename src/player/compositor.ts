@@ -36,7 +36,13 @@ import { applyChromaKey, PREVIEW_KEY_MAX_DIMENSION } from '../ai-tools/chromaKey
 import { drawableSize, type DrawableSource } from '../media/drawable.ts'
 import { getVideoDecoder, type DecodedVideoFrame } from '../media/videoDecoder.ts'
 import { drawText } from '../text/presets.ts'
-import { VIDEO_TRACK_ORDER, clipSourceTick, findAsset } from '../state/store.ts'
+import {
+  VIDEO_TRACK_ORDER,
+  assetTicks,
+  clipSourceSeconds,
+  clipSourceTick,
+  findAsset,
+} from '../state/store.ts'
 import { frameIndexAtTick } from '../core/time.ts'
 
 export interface RenderOptions {
@@ -81,7 +87,12 @@ function resolveSequenceFrame(
   localTime: number,
 ): { frame?: DrawableFrame; frameKey: string } {
   const asset = findAsset(project, clip.assetId)
-  const tick = clip.kind === 'image' ? 0 : clipSourceTick(clip, Math.max(0, localTime))
+  // Passing the tick count keeps a pinned (split/trimmed) clip inside its own
+  // window instead of spilling into the next scene's photographs.
+  const tick =
+    clip.kind === 'image'
+      ? 0
+      : clipSourceTick(clip, Math.max(0, localTime), assetTicks(asset))
 
   if (asset?.frames) {
     const index = frameIndexAtTick(asset.frames, tick)
@@ -100,7 +111,10 @@ function resolveSequenceFrame(
 function sequenceBlobAt(project: Project, clip: Clip, localTime: number): string | null {
   const asset = findAsset(project, clip.assetId)
   if (!asset?.frames) return null
-  const tick = clip.kind === 'image' ? 0 : clipSourceTick(clip, Math.max(0, localTime))
+  const tick =
+    clip.kind === 'image'
+      ? 0
+      : clipSourceTick(clip, Math.max(0, localTime), assetTicks(asset))
   const index = frameIndexAtTick(asset.frames, tick)
   return index >= 0 ? asset.frames[index].blobId : null
 }
@@ -123,8 +137,10 @@ function effectFrame(clip: Clip, time: number, w: number, h: number): EffectFram
     t: local,
     w,
     h,
-    // Seeded by name so both halves of a split effect render the same animation.
-    seed: hashString(clip.effectId ?? clip.id),
+    // Per-clip seed: split copies it (both halves are one animation), a newly
+    // placed effect gets its own. Legacy clips fall back to the old name hash so
+    // saved projects keep rendering exactly as they did.
+    seed: clip.effectSeed ?? hashString(clip.effectId ?? clip.id),
   }
 }
 
@@ -170,9 +186,13 @@ function drawMedia(
   ctx.restore()
 }
 
-/** Source time of a video clip at clip-local time, honouring offset and speed. */
-function videoSourceTime(clip: Clip, localTime: number): number {
-  return (clip.sourceStartSec ?? 0) + Math.max(0, localTime) * (clip.speed ?? 1)
+/**
+ * Source time of a video clip at clip-local time, honouring offset, speed and the
+ * pinned source span (a trimmed clip freezes at the end of its own range rather
+ * than continuing into footage it does not own).
+ */
+function videoSourceTime(project: Project, clip: Clip, localTime: number): number {
+  return clipSourceSeconds(clip, localTime, findAsset(project, clip.assetId)?.duration)
 }
 
 /**
@@ -263,7 +283,7 @@ export async function prepareFrame(
       const blobId = sequenceBlobAt(project, clip, local)
       if (blobId) tasks.push(ensureDecoded(blobId))
     } else if (clip.kind === 'video') {
-      const sourceTime = videoSourceTime(clip, local)
+      const sourceTime = videoSourceTime(project, clip, local)
       const decoder = getVideoDecoder(clip.assetId)
       if (decoder && decoder.getInfo()?.decodable !== false) {
         tasks.push(decoder.ensureFrame(sourceTime, exact, options.signal))
@@ -337,7 +357,7 @@ export function renderFrame(
         // detected inside applyChromaKey via the settings signature.
         if (frame) drawMedia(cctx, clip, frame, w, h, `${clip.id}:${frameKey}`, keyMax)
       } else if (clip.kind === 'video') {
-        const sourceTime = videoSourceTime(clip, local)
+        const sourceTime = videoSourceTime(project, clip, local)
         // Preferred path: the per-asset decoder, which lets two clips of the same
         // asset show different timestamps at once. Falls back to the shared
         // <video> element while the decoder is still warming up.

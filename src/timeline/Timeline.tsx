@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { Eye, EyeOff, Scissors, Trash2, Volume2, VolumeX, ZoomIn, ZoomOut } from 'lucide-react'
-import { useStore, projectDuration } from '../state/store.ts'
+import { useStore, projectDuration, sourceLimitsFor } from '../state/store.ts'
 import { transport, useTime } from '../state/transport.ts'
 import { readDragPayload } from '../state/dragPayload.ts'
 import { addPayload } from '../state/actions.ts'
@@ -134,14 +134,17 @@ export function Timeline() {
     if (drag.mode === 'trim-left') {
       // Recompute from the drag-start snapshot so source offsets accumulate once.
       const delta = snap(drag.origin.start + dx / pps, clip.id, 0) - drag.origin.start
-      updateClip(clip.id, trimClipLeft(drag.origin, delta))
+      updateClip(clip.id, trimClipLeft(drag.origin, delta, sourceLimitsFor(project, clip)))
       return
     }
 
     if (drag.mode === 'trim-right') {
       const rawEnd = drag.origin.start + drag.origin.duration + dx / pps
       const end = snap(rawEnd, clip.id, 0)
-      updateClip(clip.id, resizeClipRight(drag.origin, end - drag.origin.start))
+      updateClip(
+        clip.id,
+        resizeClipRight(drag.origin, end - drag.origin.start, sourceLimitsFor(project, clip)),
+      )
       return
     }
 
