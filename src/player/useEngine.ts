@@ -12,6 +12,7 @@ import { useStore, projectDuration } from '../state/store.ts'
 import { transport } from '../state/transport.ts'
 import { pauseAllVideos, prefetchAround, renderFrame } from './compositor.ts'
 import { onFrameDecoded } from '../media/assetRegistry.ts'
+import { onVideoFrameDecoded } from '../media/videoDecoder.ts'
 import { resumeAudio, scheduleProject, stopAllAudio } from '../audio/engine.ts'
 
 export function usePlaybackEngine(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
@@ -30,10 +31,16 @@ export function usePlaybackEngine(canvasRef: React.RefObject<HTMLCanvasElement |
     const unsubDecoded = onFrameDecoded(() => {
       dirtyRef.current = true
     })
+    // Video frames decode asynchronously too; without this a scrub lands on a
+    // black frame and stays there until something else happens to invalidate it.
+    const unsubVideo = onVideoFrameDecoded(() => {
+      dirtyRef.current = true
+    })
     return () => {
       unsubStore()
       unsubTransport()
       unsubDecoded()
+      unsubVideo()
     }
   }, [])
 

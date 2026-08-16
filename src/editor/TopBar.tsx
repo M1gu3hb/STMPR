@@ -11,7 +11,12 @@ import {
   Undo2,
 } from 'lucide-react'
 import { useStore } from '../state/store.ts'
-import { flushSave, useSaveStatus } from '../persistence/projectRepository.ts'
+import {
+  flushSave,
+  useSaveStatus,
+  type SaveStatus,
+} from '../persistence/projectRepository.ts'
+import { retryFailedWrites, useMediaQueueStatus } from '../persistence/mediaQueue.ts'
 import { storageUsage, type StorageUsage } from '../persistence/database.ts'
 
 function Action({
@@ -41,19 +46,70 @@ function Action({
   )
 }
 
-/** Truthful save state: only says "Guardado" after the transaction committed. */
+/**
+ * Truthful save state. "Guardado" appears only when the project row **and** every
+ * blob it references are committed; anything short of that gets its own label, so
+ * the indicator can never claim durability the storage layer has not delivered.
+ */
 function SaveIndicator() {
   const status = useSaveStatus()
+  const media = useMediaQueueStatus()
+  const [retrying, setRetrying] = useState(false)
+
   if (status === 'idle') return null
-  const map = {
-    saving: { icon: <Loader2 size={11} className="animate-spin" />, text: 'Guardando…', cls: 'text-ink-faint' },
-    saved: { icon: <Check size={11} />, text: 'Guardado', cls: 'text-emerald-400/90' },
-    error: { icon: <CloudAlert size={11} />, text: 'Error al guardar', cls: 'text-red-400' },
-  } as const
+
+  const map: Record<Exclude<SaveStatus, 'idle'>, { icon: React.ReactNode; text: string; cls: string; hint: string }> = {
+    saving: {
+      icon: <Loader2 size={11} className="animate-spin" />,
+      text: 'Guardando…',
+      cls: 'text-ink-faint',
+      hint: 'Escribiendo el proyecto en IndexedDB.',
+    },
+    'pending-media': {
+      icon: <Loader2 size={11} className="animate-spin" />,
+      text: `Medios pendientes${media.pending > 0 ? ` (${media.pending})` : ''}`,
+      cls: 'text-amber-300',
+      hint: 'Las fotos, vídeos o audios todavía se están escribiendo en disco. El proyecto aún no está a salvo.',
+    },
+    saved: {
+      icon: <Check size={11} />,
+      text: 'Guardado',
+      cls: 'text-emerald-400/90',
+      hint: 'Proyecto y todos sus medios confirmados en IndexedDB.',
+    },
+    'media-error': {
+      icon: <CloudAlert size={11} />,
+      text: media.quotaExceeded ? 'Sin espacio: medios sin guardar' : 'Error al guardar medios',
+      cls: 'text-red-400',
+      hint: 'Los medios siguen en memoria y se pueden reintentar, pero no sobrevivirán a una recarga.',
+    },
+    error: {
+      icon: <CloudAlert size={11} />,
+      text: 'Error al guardar',
+      cls: 'text-red-400',
+      hint: 'El navegador rechazó la escritura del proyecto.',
+    },
+  }
   const m = map[status]
+
   return (
-    <span className={`flex items-center gap-1 text-[10.5px] ${m.cls}`} title="Guardado local (IndexedDB)">
+    <span className={`flex items-center gap-1 text-[10.5px] ${m.cls}`} title={m.hint}>
       {m.icon} {m.text}
+      {status === 'media-error' && (
+        <button
+          type="button"
+          disabled={retrying}
+          onClick={() => {
+            setRetrying(true)
+            void retryFailedWrites()
+              .then(() => flushSave(useStore.getState().project))
+              .finally(() => setRetrying(false))
+          }}
+          className="ml-1 rounded border border-red-400/40 px-1.5 py-px text-[10px] font-medium text-red-200 transition hover:bg-red-400/15 disabled:opacity-50"
+        >
+          {retrying ? 'Reintentando…' : 'Reintentar'}
+        </button>
+      )}
     </span>
   )
 }

@@ -104,10 +104,32 @@ export function ProjectsModal({ onClose }: { onClose: () => void }) {
     refresh()
   }
 
+  /**
+   * Deleting the project you are looking at used to wipe its media: the row went
+   * away, the blob collector only consulted stored projects, and every photo of the
+   * still-open project became "unreferenced". Deletion now refuses to touch the open
+   * project until you switch away from it.
+   */
   const remove = async (summary: ProjectSummary) => {
-    if (!window.confirm(`¿Eliminar "${summary.name}" definitivamente? Sus fotos y audio importados se limpiarán si ningún otro proyecto los usa.`)) return
+    if (summary.id === project.id) {
+      showToast(
+        'No se puede eliminar el proyecto abierto. Abre otro proyecto (o crea uno nuevo) y vuelve a intentarlo.',
+      )
+      return
+    }
+    if (
+      !window.confirm(
+        `¿Eliminar "${summary.name}" definitivamente? Sus fotos y audio importados se limpiarán si ningún otro proyecto ni el proyecto abierto los usa.`,
+      )
+    ) {
+      return
+    }
     setBusy(summary.id)
     try {
+      // Make sure the open project is on disk first: the collector uses stored
+      // projects plus the live provider, and a half-saved project could otherwise
+      // lose blobs it has not yet written a row for.
+      await flushSave(useStore.getState().project)
       await deleteProjectFromDb(summary.id)
       refresh()
       showToast('Proyecto eliminado.')
@@ -272,7 +294,17 @@ export function ProjectsModal({ onClose }: { onClose: () => void }) {
                 <button type="button" disabled={busy !== null} onClick={() => void rename(p)} title="Renombrar" className="strip-btn">
                   <Pencil size={13} />
                 </button>
-                <button type="button" disabled={busy !== null} onClick={() => void remove(p)} title="Eliminar" className="strip-btn hover:!text-red-300">
+                <button
+                  type="button"
+                  disabled={busy !== null || p.id === project.id}
+                  onClick={() => void remove(p)}
+                  title={
+                    p.id === project.id
+                      ? 'No se puede eliminar el proyecto abierto: abre otro primero'
+                      : 'Eliminar'
+                  }
+                  className="strip-btn hover:!text-red-300"
+                >
                   <Trash2 size={13} />
                 </button>
               </div>

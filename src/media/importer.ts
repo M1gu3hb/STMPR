@@ -16,6 +16,7 @@ import { makeThumbnail, thumbnailStore } from './thumbnails.ts'
 import { getAudioContext } from '../audio/engine.ts'
 import { uid } from '../state/store.ts'
 import { persistBlob, persistThumbnail } from '../persistence/projectRepository.ts'
+import { registerVideoDecoder } from './videoDecoder.ts'
 
 export interface ImportProgress {
   done: number
@@ -27,6 +28,8 @@ export interface ImportOutcome {
   assets: MediaAsset[]
   /** Files the browser could not decode, with the reason. */
   skipped: { name: string; reason: string }[]
+  /** True when every blob of every imported asset reached IndexedDB. */
+  persisted: boolean
 }
 
 function naturalSort(a: File, b: File): number {
@@ -64,15 +67,22 @@ async function probeImage(
 export async function importImages(
   files: File[],
   onProgress?: (p: ImportProgress) => void,
-): Promise<{ asset: MediaAsset | null; skipped: { name: string; reason: string }[] }> {
+): Promise<{
+  asset: MediaAsset | null
+  skipped: { name: string; reason: string }[]
+  persisted: boolean
+}> {
   const images = files.filter((f) => f.type.startsWith('image/'))
   const skipped: { name: string; reason: string }[] = files
     .filter((f) => !f.type.startsWith('image/'))
     .map((f) => ({ name: f.name, reason: 'No es una imagen' }))
-  if (images.length === 0) return { asset: null, skipped }
+  if (images.length === 0) return { asset: null, skipped, persisted: true }
 
   const ordered = [...images].sort(naturalSort)
   const frames: FrameItem[] = []
+  // Every write is awaited before the import is reported as done: an asset that
+  // exists only in memory must never be presented as imported.
+  const writes: Promise<boolean>[] = []
   let width = 0
   let height = 0
 
@@ -89,9 +99,8 @@ export async function importImages(
     const blobId = uid('blob')
     blobStore.put(blobId, file)
     thumbnailStore.set(blobId, probed.thumbnail)
-    // Persistence is best-effort here; autosave surfaces storage errors globally.
-    void persistBlob(blobId, file).catch(() => {})
-    void persistThumbnail(blobId, probed.thumbnail).catch(() => {})
+    writes.push(persistBlob(blobId, file))
+    writes.push(persistThumbnail(blobId, probed.thumbnail))
 
     frames.push({ id: uid('frame'), blobId, hold: 1, enabled: true })
     width ||= probed.width
@@ -99,7 +108,7 @@ export async function importImages(
   }
 
   onProgress?.({ done: ordered.length, total: ordered.length, currentName: '' })
-  if (frames.length === 0) return { asset: null, skipped }
+  if (frames.length === 0) return { asset: null, skipped, persisted: true }
 
   const id = uid('asset')
   const isSequence = frames.length > 1
@@ -118,12 +127,19 @@ export async function importImages(
   const first = thumbnailStore.get(frames[0].blobId)
   if (first) {
     thumbnailStore.set(id, first)
-    void persistThumbnail(id, first).catch(() => {})
+    writes.push(persistThumbnail(id, first))
   }
-  return { asset, skipped }
+
+  const results = await Promise.all(writes)
+  return { asset, skipped, persisted: results.every(Boolean) }
 }
 
-export async function importVideo(file: File): Promise<MediaAsset | null> {
+export interface VideoImportResult {
+  asset: MediaAsset
+  persisted: boolean
+}
+
+export async function importVideo(file: File): Promise<VideoImportResult | null> {
   if (!file.type.startsWith('video/')) return null
 
   const url = URL.createObjectURL(file)
@@ -157,28 +173,43 @@ export async function importVideo(file: File): Promise<MediaAsset | null> {
   const id = uid('asset')
   const blobId = uid('blob')
   blobStore.put(blobId, file)
-  void persistBlob(blobId, file).catch(() => {})
+  const writes: Promise<boolean>[] = [persistBlob(blobId, file)]
   assetRegistry.setVideo(id, video, url)
+
+  // Random-access decoding (mediabunny) is the real playback path; it also tells us
+  // whether the file carries an audio track, which the old importer never asked.
+  const decoder = registerVideoDecoder(id, file)
+  const info = await decoder.init()
 
   const thumbnail = makeThumbnail(video, video.videoWidth, video.videoHeight)
   if (thumbnail) {
     thumbnailStore.set(id, thumbnail)
-    void persistThumbnail(id, thumbnail).catch(() => {})
+    writes.push(persistThumbnail(id, thumbnail))
   }
 
+  const results = await Promise.all(writes)
   return {
-    id,
-    kind: 'video',
-    name: file.name.replace(/\.[^.]+$/, ''),
-    frameCount: 1,
-    duration: Number.isFinite(video.duration) ? video.duration : 5,
-    width: video.videoWidth,
-    height: video.videoHeight,
-    blobId,
+    asset: {
+      id,
+      kind: 'video',
+      name: file.name.replace(/\.[^.]+$/, ''),
+      frameCount: 1,
+      duration: Number.isFinite(video.duration) ? video.duration : (info?.duration ?? 5),
+      width: video.videoWidth,
+      height: video.videoHeight,
+      blobId,
+      hasEmbeddedAudio: info?.hasAudio ?? false,
+    },
+    persisted: results.every(Boolean),
   }
 }
 
-export async function importAudio(file: File): Promise<MediaAsset | null> {
+export interface AudioImportResult {
+  asset: MediaAsset
+  persisted: boolean
+}
+
+export async function importAudio(file: File): Promise<AudioImportResult | null> {
   if (!file.type.startsWith('audio/')) return null
 
   const ctx = getAudioContext()
@@ -192,16 +223,19 @@ export async function importAudio(file: File): Promise<MediaAsset | null> {
   const id = uid('asset')
   const blobId = uid('blob')
   blobStore.put(blobId, file)
-  void persistBlob(blobId, file).catch(() => {})
+  const persisted = await persistBlob(blobId, file)
   assetRegistry.setAudio(id, buffer, computePeaks(buffer))
 
   return {
-    id,
-    kind: 'audio',
-    name: file.name.replace(/\.[^.]+$/, ''),
-    frameCount: 0,
-    duration: buffer.duration,
-    blobId,
+    asset: {
+      id,
+      kind: 'audio',
+      name: file.name.replace(/\.[^.]+$/, ''),
+      frameCount: 0,
+      duration: buffer.duration,
+      blobId,
+    },
+    persisted,
   }
 }
 
@@ -219,6 +253,7 @@ export async function importFiles(
   )
 
   const assets: MediaAsset[] = []
+  let persisted = true
   const skipped: { name: string; reason: string }[] = others.map((f) => ({
     name: f.name,
     reason: `Tipo no compatible (${f.type || 'desconocido'})`,
@@ -228,17 +263,26 @@ export async function importFiles(
     const result = await importImages(images, onProgress)
     if (result.asset) assets.push(result.asset)
     skipped.push(...result.skipped)
+    persisted &&= result.persisted
   }
   for (const file of videos) {
-    const asset = await importVideo(file)
-    if (asset) assets.push(asset)
-    else skipped.push({ name: file.name, reason: 'El navegador no pudo decodificar este video' })
+    const result = await importVideo(file)
+    if (result) {
+      assets.push(result.asset)
+      persisted &&= result.persisted
+    } else {
+      skipped.push({ name: file.name, reason: 'El navegador no pudo decodificar este video' })
+    }
   }
   for (const file of audios) {
-    const asset = await importAudio(file)
-    if (asset) assets.push(asset)
-    else skipped.push({ name: file.name, reason: 'El navegador no pudo decodificar este audio' })
+    const result = await importAudio(file)
+    if (result) {
+      assets.push(result.asset)
+      persisted &&= result.persisted
+    } else {
+      skipped.push({ name: file.name, reason: 'El navegador no pudo decodificar este audio' })
+    }
   }
 
-  return { assets, skipped }
+  return { assets, skipped, persisted }
 }

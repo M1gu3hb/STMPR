@@ -202,6 +202,17 @@ export function MediaPanel() {
       const frames = outcome.assets.reduce((sum, a) => sum + (a.frames?.length ?? 0), 0)
       const skippedNote =
         outcome.skipped.length > 0 ? ` · ${outcome.skipped.length} archivo(s) omitido(s)` : ''
+
+      if (!outcome.persisted) {
+        // The media is in memory and usable, but it did not reach IndexedDB. Saying
+        // "importado" without this would be the lie the audit was about.
+        showToast(
+          'Los medios se importaron pero NO se pudieron guardar en disco (¿sin espacio?). ' +
+            'Usa "Reintentar" en la barra superior antes de cerrar la pestaña.',
+        )
+        return
+      }
+
       showToast(
         (frames > 0
           ? `${frames} frames importados · arrástralos a la línea de tiempo`

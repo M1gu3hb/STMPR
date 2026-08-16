@@ -32,7 +32,9 @@ import {
   type CameraState,
   type EffectFrame,
 } from '../effects/renderers.ts'
-import { applyChromaKey } from '../ai-tools/chromaKey.ts'
+import { applyChromaKey, PREVIEW_KEY_MAX_DIMENSION } from '../ai-tools/chromaKey.ts'
+import { drawableSize, type DrawableSource } from '../media/drawable.ts'
+import { getVideoDecoder, type DecodedVideoFrame } from '../media/videoDecoder.ts'
 import { drawText } from '../text/presets.ts'
 import { VIDEO_TRACK_ORDER, clipSourceTick, findAsset } from '../state/store.ts'
 import { frameIndexAtTick } from '../core/time.ts'
@@ -57,17 +59,6 @@ function buffer(name: string, w: number, h: number): HTMLCanvasElement {
     c.height = h
   }
   return c
-}
-
-/** Real pixel dimensions of any drawable, including <video> (videoWidth, not width). */
-function frameSize(frame: DrawableFrame | HTMLVideoElement): { w: number; h: number } {
-  if (typeof HTMLVideoElement !== 'undefined' && frame instanceof HTMLVideoElement) {
-    return { w: frame.videoWidth, h: frame.videoHeight }
-  }
-  if (typeof HTMLImageElement !== 'undefined' && frame instanceof HTMLImageElement) {
-    return { w: frame.naturalWidth || frame.width, h: frame.naturalHeight || frame.height }
-  }
-  return { w: frame.width, h: frame.height }
 }
 
 /** Index of the still that a stop-motion clip shows at `localTime` (offset-aware). */
@@ -145,19 +136,24 @@ function effectFrame(clip: Clip, time: number, w: number, h: number): EffectFram
 function drawMedia(
   ctx: CanvasRenderingContext2D,
   clip: Clip,
-  source: DrawableFrame | HTMLVideoElement,
+  source: DrawableSource,
   projW: number,
   projH: number,
   cacheKey: string,
+  keyMaxDimension: number,
 ) {
-  let drawable: DrawableFrame | HTMLVideoElement = source
+  let drawable: DrawableSource = source
 
   if (clip.chroma?.enabled) {
-    const keyed = applyChromaKey(source as DrawableFrame, clip.chroma, cacheKey)
+    // `drawableSize` inside the keyer reads videoWidth/naturalWidth correctly, so
+    // this works for <video> and VideoFrame, not just bitmaps.
+    const keyed = applyChromaKey(source, clip.chroma, cacheKey, {
+      maxDimension: keyMaxDimension,
+    })
     if (keyed) drawable = keyed
   }
 
-  const { w: sw, h: sh } = frameSize(drawable)
+  const { w: sw, h: sh } = drawableSize(drawable)
   if (!sw || !sh) return
 
   const t = clip.transform ?? { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 }
@@ -179,6 +175,23 @@ function videoSourceTime(clip: Clip, localTime: number): number {
   return (clip.sourceStartSec ?? 0) + Math.max(0, localTime) * (clip.speed ?? 1)
 }
 
+/**
+ * Cache-only frame lookup through the per-asset decoder. Returns undefined while
+ * the decode is in flight (the caller falls back to the shared <video>), which is
+ * what keeps the first paint after import from being blank.
+ */
+function videoFrameAt(
+  assetId: string | undefined,
+  sourceTime: number,
+  exact = false,
+): DecodedVideoFrame | undefined {
+  const decoder = getVideoDecoder(assetId)
+  if (!decoder) return undefined
+  const info = decoder.getInfo()
+  if (info && !info.decodable) return undefined
+  return decoder.frameAt(sourceTime, exact)
+}
+
 /** Keeps a <video> element roughly in step with the timeline. */
 function syncVideo(video: HTMLVideoElement, sourceTime: number, playing: boolean) {
   if (video.readyState < 2) return
@@ -193,10 +206,18 @@ function syncVideo(video: HTMLVideoElement, sourceTime: number, playing: boolean
   }
 }
 
-/** Seeks a <video> to an exact time and resolves when the frame is displayed. */
-function seekVideoExact(video: HTMLVideoElement, sourceTime: number): Promise<void> {
+/**
+ * Seeks a <video> to an exact time and resolves when the frame is displayed.
+ * Fallback path only — the per-asset decoder handles video whenever it is ready.
+ * Every listener and timer is torn down on the way out, including on abort.
+ */
+function seekVideoExact(
+  video: HTMLVideoElement,
+  sourceTime: number,
+  signal?: AbortSignal,
+): Promise<void> {
   return new Promise((resolve) => {
-    if (video.readyState < 1) {
+    if (video.readyState < 1 || signal?.aborted) {
       resolve()
       return
     }
@@ -205,15 +226,21 @@ function seekVideoExact(video: HTMLVideoElement, sourceTime: number): Promise<vo
       resolve()
       return
     }
+
+    let timer: ReturnType<typeof setTimeout> | null = null
     const done = () => {
       video.removeEventListener('seeked', done)
+      signal?.removeEventListener('abort', done)
+      if (timer !== null) clearTimeout(timer)
+      timer = null
       resolve()
     }
     video.addEventListener('seeked', done)
+    signal?.addEventListener('abort', done, { once: true })
     if (!video.paused) video.pause()
     video.currentTime = target
     // Safety valve — a decoder that never fires `seeked` must not hang an export.
-    setTimeout(done, 1500)
+    timer = setTimeout(done, 1500)
   })
 }
 
@@ -222,7 +249,12 @@ function seekVideoExact(video: HTMLVideoElement, sourceTime: number): Promise<vo
  * video elements. Export calls this before each renderFrame; playback calls it
  * opportunistically around the playhead (prefetch).
  */
-export async function prepareFrame(project: Project, time: number): Promise<void> {
+export async function prepareFrame(
+  project: Project,
+  time: number,
+  options: { exact?: boolean; signal?: AbortSignal } = {},
+): Promise<void> {
+  const exact = options.exact ?? false
   const tasks: Promise<unknown>[] = []
   for (const clip of project.clips) {
     if (!clipIsActive(clip, time)) continue
@@ -231,8 +263,14 @@ export async function prepareFrame(project: Project, time: number): Promise<void
       const blobId = sequenceBlobAt(project, clip, local)
       if (blobId) tasks.push(ensureDecoded(blobId))
     } else if (clip.kind === 'video') {
-      const video = assetRegistry.getVideo(clip.assetId)
-      if (video) tasks.push(seekVideoExact(video, videoSourceTime(clip, local)))
+      const sourceTime = videoSourceTime(clip, local)
+      const decoder = getVideoDecoder(clip.assetId)
+      if (decoder && decoder.getInfo()?.decodable !== false) {
+        tasks.push(decoder.ensureFrame(sourceTime, exact, options.signal))
+      } else {
+        const video = assetRegistry.getVideo(clip.assetId)
+        if (video) tasks.push(seekVideoExact(video, sourceTime, options.signal))
+      }
     }
   }
   await Promise.all(tasks)
@@ -261,6 +299,9 @@ export function renderFrame(
 ) {
   const { width: w, height: h } = project
   const playing = options.playing ?? false
+  // Export keys at full resolution; preview keys a proxy so a 4K source does not
+  // stall playback on getImageData.
+  const keyMax = options.exact ? Infinity : PREVIEW_KEY_MAX_DIMENSION
 
   const active = project.clips.filter((c) => clipIsActive(c, time))
 
@@ -294,17 +335,33 @@ export function renderFrame(
         const { frame, frameKey } = resolveSequenceFrame(project, clip, local)
         // Chroma cache key = clip + concrete source frame; parameter changes are
         // detected inside applyChromaKey via the settings signature.
-        if (frame) drawMedia(cctx, clip, frame, w, h, `${clip.id}:${frameKey}`)
+        if (frame) drawMedia(cctx, clip, frame, w, h, `${clip.id}:${frameKey}`, keyMax)
       } else if (clip.kind === 'video') {
-        const video = assetRegistry.getVideo(clip.assetId)
-        if (video) {
-          const sourceTime = videoSourceTime(clip, local)
-          if (!options.exact) syncVideo(video, sourceTime, playing)
-          if (video.readyState >= 2) {
-            // Keying a video re-reads pixels whenever the displayed frame changes:
-            // the key advances with currentTime instead of freezing on frame one.
-            const frameKey = `v${Math.round(video.currentTime * 1000)}`
-            drawMedia(cctx, clip, video, w, h, `${clip.id}:${frameKey}`)
+        const sourceTime = videoSourceTime(clip, local)
+        // Preferred path: the per-asset decoder, which lets two clips of the same
+        // asset show different timestamps at once. Falls back to the shared
+        // <video> element while the decoder is still warming up.
+        const decoded = videoFrameAt(clip.assetId, sourceTime, options.exact ?? false)
+        if (decoded) {
+          drawMedia(
+            cctx,
+            clip,
+            decoded.canvas,
+            w,
+            h,
+            `${clip.id}:d${Math.round(decoded.timestamp * 1000)}`,
+            keyMax,
+          )
+        } else {
+          const video = assetRegistry.getVideo(clip.assetId)
+          if (video) {
+            if (!options.exact) syncVideo(video, sourceTime, playing)
+            if (video.readyState >= 2) {
+              // Keying a video re-reads pixels whenever the displayed frame changes:
+              // the key advances with currentTime instead of freezing on frame one.
+              const frameKey = `v${Math.round(video.currentTime * 1000)}`
+              drawMedia(cctx, clip, video, w, h, `${clip.id}:${frameKey}`, keyMax)
+            }
           }
         }
       } else if (clip.kind === 'text' && clip.text) {

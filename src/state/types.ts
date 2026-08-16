@@ -43,6 +43,18 @@ export interface ChromaKey {
   softness: number
   /** 0..1 — how aggressively matched pixels are removed. */
   strength: number
+
+  // --- matte shaping (optional so v2 projects load unchanged) ---
+  /** 0..1 — how much key-colour spill is pulled out of surviving pixels. */
+  despill?: number
+  /** -1..1 — negative erodes the matte (eats the edge), positive dilates it. */
+  shrink?: number
+  /** 0..1 — blur applied to the alpha matte only, softening the cut edge. */
+  edgeBlur?: number
+  /** Swaps foreground and background — keeps the key colour, drops the rest. */
+  invert?: boolean
+  /** Renders the alpha matte as greyscale instead of the keyed image. */
+  viewMatte?: boolean
 }
 
 export interface TextProps {
@@ -173,8 +185,19 @@ export interface MediaAsset {
   height?: number
   /** Blob key for video/audio originals (sequences reference blobs per frame). */
   blobId?: string
+  /** Videos only: the container carries an audio track we can decode and mix. */
+  hasEmbeddedAudio?: boolean
   /** True for assets shipped with the demo project. */
   builtIn?: boolean
 }
 
 export type SidebarSection = 'media' | 'capture' | 'effects' | 'sounds' | 'text' | 'ai'
+
+/** A blob a project references that is not present in storage. */
+export interface MissingMedia {
+  blobId: string
+  assetId: string
+  assetName: string
+  /** Index into `asset.frames`, or -1 for a whole-asset blob (video/audio). */
+  frameIndex: number
+}

@@ -14,12 +14,15 @@ import { CaptureStudio } from './capture/CaptureStudio'
 import { ErrorBoundary } from './editor/ErrorBoundary'
 import { buildDemoProject } from './demo/demoProject.ts'
 import {
+  describeMissingMedia,
   flushSave,
   installResolvers,
   migrateLegacyLocalStorage,
   parseProjectRow,
+  referencedBlobIds,
   restoreProjectRuntime,
   scheduleAutosave,
+  setLiveBlobProvider,
 } from './persistence/projectRepository.ts'
 import { db } from './persistence/database.ts'
 import {
@@ -57,6 +60,18 @@ function Toast() {
 async function bootstrap(): Promise<void> {
   installResolvers()
 
+  // Teach the blob collector about everything still reachable from memory: the open
+  // project and every state undo/redo could restore. Without this, deleting a
+  // project (or an asset) collects blobs the session is still using.
+  setLiveBlobProvider(() => {
+    const state = useStore.getState()
+    const ids = new Set<string>()
+    for (const project of [state.project, ...state.past, ...state.future]) {
+      referencedBlobIds(project).forEach((id) => ids.add(id))
+    }
+    return ids
+  })
+
   const legacy = await migrateLegacyLocalStorage().catch(() => null)
 
   let restored = legacy
@@ -74,16 +89,22 @@ async function bootstrap(): Promise<void> {
 
   if (restored) {
     const report = await restoreProjectRuntime(restored)
-    if (report.ok || restored.assets.some((a) => a.builtIn)) {
-      useStore.getState().loadProject(restored)
-      rememberOpenProject(restored.id)
-      if (!report.ok) {
-        useStore
-          .getState()
-          .showToast(`Falta media de: ${report.missingAssets.slice(0, 3).join(', ')}.`)
-      }
-      return
+    // A project with missing media still opens — losing the edit on top of losing
+    // the photo would be worse — but it is never presented as intact.
+    useStore.getState().loadProject(restored)
+    useStore.getState().setMissingMedia(report.missing)
+    rememberOpenProject(restored.id)
+    if (!report.ok) {
+      const detail = report.missing.slice(0, 3).map(describeMissingMedia).join(' · ')
+      useStore
+        .getState()
+        .showToast(
+          `Proyecto incompleto: faltan ${report.missing.length} medio(s). ${detail}${
+            report.missing.length > 3 ? ' …' : ''
+          }`,
+        )
     }
+    return
   }
 
   const demo = buildDemoProject(12)

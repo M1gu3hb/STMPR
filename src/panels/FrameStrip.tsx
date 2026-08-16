@@ -180,12 +180,20 @@ function StripToolbar({ asset }: { asset: MediaAsset }) {
       const blobId = uid('blob')
       blobStore.put(blobId, file)
       thumbnailStore.set(blobId, thumbnail)
-      void persistBlob(blobId, file).catch(() => {})
-      void persistThumbnail(blobId, thumbnail).catch(() => {})
+      // Commit the bytes before the frame points at them: a frame referencing a
+      // blob that never landed is the corruption this whole pass is about.
+      const [blobOk, thumbOk] = await Promise.all([
+        persistBlob(blobId, file),
+        persistThumbnail(blobId, thumbnail),
+      ])
       withSelection((fs) =>
         fs.map((f) => (f.id === selected[0].id ? { ...f, blobId } : f)),
       )
-      showToast('Imagen sustituida.')
+      showToast(
+        blobOk && thumbOk
+          ? 'Imagen sustituida.'
+          : 'Imagen sustituida en memoria, pero NO se pudo guardar en disco. Reintenta desde la barra superior.',
+      )
     } catch {
       showToast('No se pudo leer la imagen.')
     }

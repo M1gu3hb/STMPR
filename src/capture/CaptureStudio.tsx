@@ -251,8 +251,17 @@ export function CaptureStudio({ onClose }: { onClose: () => void }) {
       blobStore.put(blobId, blob)
       const thumb = makeThumbnail(canvas, canvas.width, canvas.height)
       thumbnailStore.set(blobId, thumb)
-      void persistBlob(blobId, blob).catch(() => {})
-      void persistThumbnail(blobId, thumb).catch(() => {})
+      // A capture is not "taken" until the photograph is on disk.
+      const [photoOk, thumbOk] = await Promise.all([
+        persistBlob(blobId, blob),
+        persistThumbnail(blobId, thumb),
+      ])
+      if (!photoOk || !thumbOk) {
+        showToast(
+          'La foto se capturó pero NO se pudo guardar en disco (¿sin espacio?). ' +
+            'Libera espacio y reintenta desde la barra superior.',
+        )
+      }
 
       const assetId = resolveTargetAsset()
       const frame: FrameItem = { id: uid('frame'), blobId, hold: 1, enabled: true }
@@ -260,7 +269,7 @@ export function CaptureStudio({ onClose }: { onClose: () => void }) {
       // First capture also becomes the bin thumbnail.
       if (!thumbnailStore.get(assetId)) {
         thumbnailStore.set(assetId, thumb)
-        void persistThumbnail(assetId, thumb).catch(() => {})
+        await persistThumbnail(assetId, thumb)
       }
       setCaptured((c) => c + 1)
       if (shutterSound) {

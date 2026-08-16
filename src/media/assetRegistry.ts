@@ -298,6 +298,11 @@ export const assetRegistry = {
     return entries.has(id)
   },
 
+  /** Ids with runtime state, so callers can release what is no longer reachable. */
+  trackedIds(): string[] {
+    return [...entries.keys()]
+  },
+
   dispose(id: string) {
     const e = entries.get(id)
     if (!e) return

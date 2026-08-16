@@ -7,12 +7,20 @@
  */
 
 import { useSyncExternalStore } from 'react'
-import type { MediaAsset, Project } from '../state/types.ts'
+import type { MediaAsset, MissingMedia, Project } from '../state/types.ts'
 import { PROJECT_SCHEMA_VERSION } from '../state/types.ts'
 import { db, type ProjectRow } from './database.ts'
 import { assetRegistry, blobStore, computePeaks } from '../media/assetRegistry.ts'
 import { thumbnailStore } from '../media/thumbnails.ts'
 import { registerDemoAssets } from '../demo/demoProject.ts'
+import { registerVideoDecoder } from '../media/videoDecoder.ts'
+import {
+  awaitMediaQueue,
+  mediaIsDurable,
+  mediaQueueStatus,
+  queueBlob,
+  queueThumbnail,
+} from './mediaQueue.ts'
 
 // ------------------------------------------------------------------ resolvers
 
@@ -44,13 +52,16 @@ export function installResolvers() {
 
 // ------------------------------------------------------------------ blobs
 
-export async function persistBlob(blobId: string, blob: Blob): Promise<void> {
-  await db.blobs.put({ id: blobId, blob, mime: blob.type, size: blob.size })
+/**
+ * Durably stores a media blob. Resolves `true` once IndexedDB has committed it.
+ * Callers that must not report success early (import, capture) await this.
+ */
+export function persistBlob(blobId: string, blob: Blob): Promise<boolean> {
+  return queueBlob(blobId, blob)
 }
 
-export async function persistThumbnail(key: string, dataUrl: string): Promise<void> {
-  if (!dataUrl) return
-  await db.thumbnails.put({ id: key, dataUrl })
+export function persistThumbnail(key: string, dataUrl: string): Promise<boolean> {
+  return queueThumbnail(key, dataUrl)
 }
 
 /** Every blob id a project's media references. */
@@ -63,18 +74,35 @@ export function referencedBlobIds(project: Project): Set<string> {
   return ids
 }
 
-/** Deletes blobs/thumbnails no longer referenced by any stored project. */
+/**
+ * Extra blob ids that must survive garbage collection even though no *stored*
+ * project references them. Installed by the app so the collector can see the
+ * project currently open in memory and every state still reachable through undo.
+ */
+let liveBlobProvider: (() => Iterable<string>) | null = null
+
+export function setLiveBlobProvider(provider: (() => Iterable<string>) | null) {
+  liveBlobProvider = provider
+}
+
+/**
+ * Deletes blobs/thumbnails no longer referenced by anything that can still reach
+ * them: stored projects, the project open in memory, pending writes and the undo
+ * history. The previous version consulted only `db.projects`, so deleting the open
+ * project wiped the media that project was still using.
+ */
 export async function garbageCollectBlobs(): Promise<number> {
   const rows = await db.projects.toArray()
   const alive = new Set<string>()
   for (const row of rows) {
-    try {
-      const project = JSON.parse(row.json) as Project
-      referencedBlobIds(project).forEach((id) => alive.add(id))
-    } catch {
-      continue
-    }
+    const project = parseProjectRow(row.json)
+    if (!project) continue
+    referencedBlobIds(project).forEach((id) => alive.add(id))
   }
+  if (liveBlobProvider) {
+    for (const id of liveBlobProvider()) alive.add(id)
+  }
+
   const allBlobIds = await db.blobs.toCollection().primaryKeys()
   const dead = allBlobIds.filter((id) => !alive.has(id))
   if (dead.length > 0) {
@@ -82,6 +110,66 @@ export async function garbageCollectBlobs(): Promise<number> {
     await db.thumbnails.bulkDelete(dead)
   }
   return dead.length
+}
+
+// ------------------------------------------------------------------ integrity
+
+export type { MissingMedia }
+
+/**
+ * Checks that **every** blob a project references is actually in IndexedDB.
+ * The old check looked at `frames[0]` only, so a sequence missing its third photo
+ * opened as if it were intact and rendered black.
+ */
+export async function verifyProjectBlobs(project: Project): Promise<MissingMedia[]> {
+  const missing: MissingMedia[] = []
+  const seen = new Map<string, boolean>()
+
+  const present = async (blobId: string): Promise<boolean> => {
+    const cached = seen.get(blobId)
+    if (cached !== undefined) return cached
+    let ok = blobStore.has(blobId)
+    if (!ok) {
+      try {
+        ok = (await db.blobs.get(blobId)) !== undefined
+      } catch {
+        ok = false
+      }
+    }
+    seen.set(blobId, ok)
+    return ok
+  }
+
+  for (const asset of project.assets) {
+    if (asset.builtIn) continue
+    if (asset.blobId && !(await present(asset.blobId))) {
+      missing.push({
+        blobId: asset.blobId,
+        assetId: asset.id,
+        assetName: asset.name,
+        frameIndex: -1,
+      })
+    }
+    const frames = asset.frames ?? []
+    for (let i = 0; i < frames.length; i++) {
+      if (!(await present(frames[i].blobId))) {
+        missing.push({
+          blobId: frames[i].blobId,
+          assetId: asset.id,
+          assetName: asset.name,
+          frameIndex: i,
+        })
+      }
+    }
+  }
+  return missing
+}
+
+/** One-line summary for toasts: "Secuencia (5 frames) — foto 3 (blob_x)". */
+export function describeMissingMedia(missing: MissingMedia): string {
+  return missing.frameIndex >= 0
+    ? `${missing.assetName} — foto ${missing.frameIndex + 1} (${missing.blobId})`
+    : `${missing.assetName} (${missing.blobId})`
 }
 
 // ------------------------------------------------------------------ save / load
@@ -160,28 +248,38 @@ export function migrateProject(raw: unknown): Project | null {
 export interface RestoreReport {
   ok: boolean
   missingAssets: string[]
+  /** Exact blob ids and frame positions that could not be recovered. */
+  missing: MissingMedia[]
 }
 
 /**
- * Rebuilds runtime state for a loaded project: demo providers, <video> elements and
- * AudioBuffers from stored blobs. Sequence frames decode lazily via the resolver, so
- * they need no upfront work. Reports assets whose media could not be recovered.
+ * Rebuilds runtime state for a loaded project: demo providers, video decoders,
+ * <video> elements and AudioBuffers from stored blobs. Sequence frames decode
+ * lazily via the resolver.
+ *
+ * Integrity is checked over **every** referenced blob, not just the first frame of
+ * each sequence, and the report names the exact photos that are gone.
  */
 export async function restoreProjectRuntime(project: Project): Promise<RestoreReport> {
   installResolvers()
   registerDemoAssets()
-  const missing: string[] = []
+
+  const missing = await verifyProjectBlobs(project)
+  const missingBlobIds = new Set(missing.map((m) => m.blobId))
+  const missingAssets = [...new Set(missing.map((m) => m.assetName))]
 
   for (const asset of project.assets) {
     if (asset.builtIn) continue
 
-    if (asset.kind === 'video' && asset.blobId) {
+    if (asset.kind === 'video' && asset.blobId && !missingBlobIds.has(asset.blobId)) {
       if (assetRegistry.getVideo(asset.id)) continue
       const blob = await blobStore.resolve(asset.blobId)
-      if (!blob) {
-        missing.push(asset.name)
-        continue
-      }
+      if (!blob) continue
+
+      // The random-access decoder is the real playback path; the <video> element
+      // stays as a warm-up fallback for the first paint.
+      registerVideoDecoder(asset.id, blob)
+
       const url = URL.createObjectURL(blob)
       const video = document.createElement('video')
       video.src = url
@@ -189,53 +287,61 @@ export async function restoreProjectRuntime(project: Project): Promise<RestoreRe
       video.playsInline = true
       video.preload = 'auto'
       await new Promise<void>((resolve) => {
-        video.addEventListener('loadeddata', () => resolve(), { once: true })
-        video.addEventListener('error', () => resolve(), { once: true })
-        setTimeout(resolve, 8000)
+        const done = () => resolve()
+        video.addEventListener('loadeddata', done, { once: true })
+        video.addEventListener('error', done, { once: true })
+        setTimeout(done, 8000)
       })
       assetRegistry.setVideo(asset.id, video, url)
     }
 
-    if (asset.kind === 'audio' && asset.blobId) {
+    if (asset.kind === 'audio' && asset.blobId && !missingBlobIds.has(asset.blobId)) {
       if (assetRegistry.getAudio(asset.id)) continue
       const blob = await blobStore.resolve(asset.blobId)
-      if (!blob) {
-        missing.push(asset.name)
-        continue
-      }
+      if (!blob) continue
       try {
         const { getAudioContext } = await import('../audio/engine.ts')
         const buffer = await getAudioContext().decodeAudioData(await blob.arrayBuffer())
         assetRegistry.setAudio(asset.id, buffer, computePeaks(buffer))
       } catch {
-        missing.push(asset.name)
-      }
-    }
-
-    if (asset.kind === 'sequence' || asset.kind === 'image') {
-      // Verify the first blob exists so a gutted project is detected at load time
-      // instead of rendering black frames later.
-      const first = asset.frames?.[0]?.blobId
-      if (first) {
-        const blob = await blobStore.resolve(first)
-        if (!blob) missing.push(asset.name)
+        missing.push({
+          blobId: asset.blobId,
+          assetId: asset.id,
+          assetName: asset.name,
+          frameIndex: -1,
+        })
+        if (!missingAssets.includes(asset.name)) missingAssets.push(asset.name)
       }
     }
   }
 
-  return { ok: missing.length === 0, missingAssets: missing }
+  return { ok: missing.length === 0, missingAssets, missing }
 }
 
 // ------------------------------------------------------------------ autosave
 
-export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error'
+/**
+ * `saved` is the only status that promises durability, and it is only reached when
+ * the project JSON **and** every blob it references are committed.
+ *
+ *  - `pending-media` — the JSON is written but blobs are still being flushed.
+ *  - `media-error`   — a media write failed (usually quota). The bytes are still in
+ *                      memory and retryable; the project is NOT safe to lose.
+ *  - `error`         — the project row itself could not be written.
+ */
+export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'pending-media' | 'media-error'
 
 let saveStatus: SaveStatus = 'idle'
 const statusListeners = new Set<() => void>()
 
 function setStatus(next: SaveStatus) {
+  if (saveStatus === next) return
   saveStatus = next
   statusListeners.forEach((l) => l())
+}
+
+export function currentSaveStatus(): SaveStatus {
+  return saveStatus
 }
 
 export function useSaveStatus(): SaveStatus {
@@ -250,7 +356,7 @@ export function useSaveStatus(): SaveStatus {
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null
-let savingNow: Promise<void> | null = null
+let savingNow: Promise<boolean> | null = null
 
 /** Debounced autosave — call on every project change. */
 export function scheduleAutosave(getProject: () => Project, delayMs = 900) {
@@ -261,17 +367,54 @@ export function scheduleAutosave(getProject: () => Project, delayMs = 900) {
   }, delayMs)
 }
 
+/**
+ * Writes the project and reports honestly.
+ *
+ * Order matters: media first, then the JSON that points at it. A project row that
+ * references a blob which never landed is exactly the corruption we are preventing,
+ * so the referenced-blob check runs before the row is written and, when it fails,
+ * the status says so instead of saying "Guardado".
+ */
 export async function flushSave(project: Project): Promise<boolean> {
   // Serialise concurrent flushes; last writer wins.
   while (savingNow) await savingNow
-  setStatus('saving')
-  const task = saveProjectToDb(project)
-    .then(() => setStatus('saved'))
-    .catch(() => setStatus('error'))
-  savingNow = task.then(() => undefined)
-  await task
+
+  const task = (async (): Promise<boolean> => {
+    setStatus('saving')
+
+    // 1. Wait for every queued media write to reach IndexedDB.
+    if (mediaQueueStatus().pending > 0) setStatus('pending-media')
+    await awaitMediaQueue()
+
+    // 2. A failed media write means the project is not durable. Say so.
+    if (!mediaIsDurable()) {
+      setStatus('media-error')
+      return false
+    }
+
+    // 3. Verify the project only references blobs that actually exist.
+    const missing = await verifyProjectBlobs(project)
+    if (missing.length > 0) {
+      setStatus('media-error')
+      return false
+    }
+
+    // 4. Only now is it safe to write the row.
+    try {
+      setStatus('saving')
+      await saveProjectToDb(project)
+      setStatus('saved')
+      return true
+    } catch {
+      setStatus('error')
+      return false
+    }
+  })()
+
+  savingNow = task
+  const ok = await task
   savingNow = null
-  return saveStatus === 'saved'
+  return ok
 }
 
 // ------------------------------------------------------------------ legacy migration

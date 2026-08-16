@@ -1,7 +1,17 @@
 import { create } from 'zustand'
-import type { Clip, FrameItem, MediaAsset, Project, SidebarSection, Track } from './types.ts'
+import type {
+  Clip,
+  FrameItem,
+  MediaAsset,
+  MissingMedia,
+  Project,
+  SidebarSection,
+  Track,
+} from './types.ts'
 import { PROJECT_SCHEMA_VERSION } from './types.ts'
 import { assetRegistry } from '../media/assetRegistry.ts'
+import { disposeVideoDecoder } from '../media/videoDecoder.ts'
+import { clearChromaCache, dropChromaCache } from '../ai-tools/chromaKey.ts'
 import {
   frameIndexAt,
   splitSourceOffsets,
@@ -77,6 +87,9 @@ interface StoreState {
   past: Project[]
   future: Project[]
   toast: string | null
+  /** Blobs this project references that are not in storage. Empty = intact. */
+  missingMedia: MissingMedia[]
+  setMissingMedia: (missing: MissingMedia[]) => void
   /** Capture studio modal visibility (UI state, not project state). */
   captureOpen: boolean
   setCaptureOpen: (open: boolean) => void
@@ -127,6 +140,8 @@ export const useStore = create<StoreState>((set, get) => ({
   past: [],
   future: [],
   toast: null,
+  missingMedia: [],
+  setMissingMedia: (missing) => set({ missingMedia: missing }),
   captureOpen: false,
   setCaptureOpen: (open) => set({ captureOpen: open }),
 
@@ -206,7 +221,7 @@ export const useStore = create<StoreState>((set, get) => ({
 
   renameProject: (name) => set((s) => ({ project: touch({ ...s.project, name }) })),
 
-  loadProject: (project) =>
+  loadProject: (project) => {
     set({
       project,
       past: [],
@@ -215,7 +230,12 @@ export const useStore = create<StoreState>((set, get) => ({
       selectedAssetIds: [],
       selectedFrameIds: [],
       frameEditorAssetId: null,
-    }),
+      missingMedia: [],
+    })
+    // The previous project's history is gone, so its media is unreachable.
+    clearChromaCache()
+    releaseUnreachableRuntimes(get())
+  },
 
   newProject: () => {
     get().pushHistory()
@@ -305,18 +325,35 @@ export const useStore = create<StoreState>((set, get) => ({
       project: touch({ ...s.project, assets: [...s.project.assets, ...assets] }),
     })),
 
+  /**
+   * Removes an asset **without** destroying its runtime.
+   *
+   * The old order was `dispose(id)` then `pushHistory()`, which made undo a lie:
+   * the state came back but the object URL, the `<video>`, the AudioBuffer and the
+   * decoder were already gone, so the restored clips rendered nothing. Runtimes are
+   * now released by `releaseUnreachableRuntimes`, which only frees what no undo or
+   * redo step can reach any more.
+   */
   removeAsset: (id) => {
-    assetRegistry.dispose(id)
     get().pushHistory()
-    set((s) => ({
-      project: touch({
-        ...s.project,
-        assets: s.project.assets.filter((a) => a.id !== id),
-        // Clips pointing at a removed asset would render nothing forever.
-        clips: s.project.clips.filter((c) => c.assetId !== id),
-      }),
-      selectedAssetIds: s.selectedAssetIds.filter((a) => a !== id),
-    }))
+    set((s) => {
+      const doomedClips = s.project.clips.filter((c) => c.assetId === id)
+      // Keyed frames are cached per clip; those entries can never be hit again.
+      doomedClips.forEach((c) => dropChromaCache(`${c.id}:`))
+      return {
+        project: touch({
+          ...s.project,
+          assets: s.project.assets.filter((a) => a.id !== id),
+          // Clips pointing at a removed asset would render nothing forever.
+          clips: s.project.clips.filter((c) => c.assetId !== id),
+        }),
+        selectedAssetIds: s.selectedAssetIds.filter((a) => a !== id),
+        selectedClipId: doomedClips.some((c) => c.id === s.selectedClipId)
+          ? null
+          : s.selectedClipId,
+      }
+    })
+    releaseUnreachableRuntimes(get())
   },
 
   updateAsset: (id, patch) =>
@@ -375,6 +412,40 @@ export const useStore = create<StoreState>((set, get) => ({
 
 function touch(project: Project): Project {
   return { ...project, modifiedAt: Date.now() }
+}
+
+/** Every asset id reachable from the current project or any undo/redo step. */
+export function reachableAssetIds(state: {
+  project: Project
+  past: Project[]
+  future: Project[]
+}): Set<string> {
+  const ids = new Set<string>()
+  for (const project of [state.project, ...state.past, ...state.future]) {
+    for (const asset of project.assets) ids.add(asset.id)
+  }
+  return ids
+}
+
+/**
+ * Frees decoded media for assets that no history step can bring back. Called after
+ * any edit that drops an asset, and after the history is trimmed — never eagerly on
+ * delete, because that is exactly what broke undo.
+ */
+export function releaseUnreachableRuntimes(state: {
+  project: Project
+  past: Project[]
+  future: Project[]
+}) {
+  const alive = reachableAssetIds(state)
+  for (const id of assetRegistry.trackedIds()) {
+    if (alive.has(id)) continue
+    // Procedural demo providers are bounded, shared across projects and re-used by
+    // the green-screen sample; releasing them buys nothing and breaks that button.
+    if (assetRegistry.hasProvider(id)) continue
+    assetRegistry.dispose(id)
+    disposeVideoDecoder(id)
+  }
 }
 
 function retimeSequence(clip: Clip, fps: number, ticks: number): Clip {

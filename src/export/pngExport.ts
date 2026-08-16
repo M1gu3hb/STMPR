@@ -20,7 +20,8 @@ function renderToBlob(project: Project, time: number): Promise<Blob | null> {
 
 /** Renders the frame at `time` as a PNG blob. */
 export async function exportFramePng(project: Project, time: number): Promise<Blob | null> {
-  await prepareFrame(project, time)
+  // Same rule as the video exporter: prepare in the mode we render in.
+  await prepareFrame(project, time, { exact: true })
   return renderToBlob(project, time)
 }
 
@@ -48,7 +49,7 @@ export function exportPngSequence(
     for (let i = 0; i < total; i++) {
       if (cancelled) throw new Error('Exportación cancelada.')
       const t = i / fps
-      await prepareFrame(project, t)
+      await prepareFrame(project, t, { exact: true })
       const blob = await renderToBlob(project, t)
       if (!blob) continue
       await writer.add(`frame_${String(i + 1).padStart(digits, '0')}.png`, new BlobReader(blob))

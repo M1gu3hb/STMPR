@@ -167,7 +167,11 @@ export function exportWithWebCodecs(
       const t = i / settings.fps
 
       // Wait for the exact stills/video frames this timestamp needs, then compose.
-      await prepareFrame(project, t)
+      // `exact: true` matters on both calls: prepareFrame fills the full-resolution
+      // decode cache that renderFrame({exact:true}) reads from. Preparing in preview
+      // mode while rendering in exact mode leaves the exact cache empty, and every
+      // exported frame comes out identical.
+      await prepareFrame(project, t, { exact: true })
       renderFrame(composeCtx, project, t, { exact: true })
       outCtx.drawImage(compose, 0, 0, settings.width, settings.height)
 
