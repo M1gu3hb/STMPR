@@ -46,15 +46,20 @@ export async function renderAudioMix(
   project: Project,
   duration: number,
   sampleRate = 48000,
+  range?: { start: number; end: number },
 ): Promise<AudioBuffer | null> {
-  if (duration <= 0) return null
+  // Ranged export: the mix covers [start, end) and its output timeline starts at 0.
+  const rangeStart = range?.start ?? 0
+  const rangeEnd = range?.end ?? duration
+  const mixDuration = Math.max(0, rangeEnd - rangeStart)
+  if (mixDuration <= 0) return null
   // Video audio has to be decoded before the offline graph is wired up.
   await prepareEmbeddedAudio(project)
 
   const clips = audibleClips(project)
   if (clips.length === 0) return null
 
-  const length = Math.max(1, Math.ceil(duration * sampleRate))
+  const length = Math.max(1, Math.ceil(mixDuration * sampleRate))
   const ctx = new OfflineAudioContext(2, length, sampleRate)
 
   // Same clipping protection as the live master bus, so preview loudness and the
@@ -75,11 +80,16 @@ export async function renderAudioMix(
         : await processedBufferForClip(clip)
     if (!buffer) continue
 
-    const startAt = Math.max(0, clip.start)
-    const playDuration = Math.min(clip.duration, duration - startAt)
+    // Overlap of the clip with the export range, in project time.
+    const visibleStart = Math.max(clip.start, rangeStart)
+    const visibleEnd = Math.min(clip.start + clip.duration, rangeEnd)
+    const playDuration = visibleEnd - visibleStart
     if (playDuration <= 0.01) continue
 
-    const sourceBase = Math.max(0, clip.sourceStartSec ?? 0)
+    const playOffset = visibleStart - clip.start
+    const startAt = visibleStart - rangeStart
+    const speedFactor = clip.kind === 'video' ? (clip.speed ?? 1) : 1
+    const sourceBase = Math.max(0, clip.sourceStartSec ?? 0) + playOffset * speedFactor
 
     const source = ctx.createBufferSource()
     source.buffer = buffer
@@ -92,7 +102,7 @@ export async function renderAudioMix(
 
     // Identical envelope arithmetic to the live engine: keyframes, fades, track
     // gain/pan and ducking all come from the shared mixGraph samplers.
-    const window = { playOffset: 0, playDuration }
+    const window = { playOffset, playDuration }
     const gain = ctx.createGain()
     const gainCurve = sampleGainCurve(project, clip, window, intervals)
     if (curveIsFlat(gainCurve)) {

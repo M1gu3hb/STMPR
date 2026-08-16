@@ -14,6 +14,7 @@
 
 import type { Project } from '../state/types.ts'
 import { renderFrame } from '../player/compositor.ts'
+import { drawExportFrame, type ExportFit, type ExportRange } from './exportGeometry.ts'
 import { getExportStream, resumeAudio, scheduleProject, stopAllAudio } from '../audio/engine.ts'
 import { projectDuration } from '../state/store.ts'
 
@@ -24,6 +25,12 @@ export interface ExportSettings {
   height: number
   fps: number
   quality: ExportQuality
+  /** How the project frame maps into the output canvas. */
+  fit: ExportFit
+  /** Colour behind 'contain' bars. MediaRecorder cannot encode transparency. */
+  background: string
+  /** Project-time export window. */
+  range: ExportRange
 }
 
 export interface ExportResult {
@@ -104,7 +111,9 @@ export function exportVideo(
       )
     }
 
-    const duration = projectDuration(project)
+    const projectDur = projectDuration(project)
+    const range = settings.range
+    const duration = Math.max(0.05, Math.min(range.end, projectDur) - range.start)
 
     // Compose at project resolution, then scale — so the export is pixel-identical to
     // the preview rather than re-laying-out text and effects at a different size.
@@ -145,7 +154,7 @@ export function exportVideo(
 
     recorder.start(250)
     stopAllAudio()
-    scheduleProject(project, 0)
+    scheduleProject(project, range.start)
 
     const startedAt = performance.now()
 
@@ -156,11 +165,11 @@ export function exportVideo(
           return
         }
         const elapsed = (performance.now() - startedAt) / 1000
-        const time = Math.min(elapsed, duration)
+        const time = range.start + Math.min(elapsed, duration)
 
         renderFrame(composeCtx, project, time, { playing: true })
-        outCtx.drawImage(compose, 0, 0, settings.width, settings.height)
-        onProgress(Math.min(1, time / duration))
+        drawExportFrame(outCtx, compose, settings.width, settings.height, settings.fit, settings.background)
+        onProgress(Math.min(1, (time - range.start) / duration))
 
         if (elapsed >= duration) {
           resolve()

@@ -19,12 +19,15 @@ import {
   Input,
   Mp4OutputFormat,
   Output,
+  StreamTarget,
   WebMOutputFormat,
   canEncodeAudio,
   canEncodeVideo,
   type AudioCodec,
+  type StreamTargetChunk,
   type VideoCodec,
 } from 'mediabunny'
+import { drawExportFrame, type ExportFit, type ExportRange } from './exportGeometry.ts'
 import type { Project } from '../state/types.ts'
 import { prepareFrame, renderFrame } from '../player/compositor.ts'
 import { renderAudioMix } from './audioMixdown.ts'
@@ -50,12 +53,24 @@ export interface WebCodecsSettings {
   fps: number
   bitrate: number
   includeAudio: boolean
+  /** How the project frame maps into the output canvas. */
+  fit: ExportFit
+  /** CSS colour painted behind 'contain' bars, or 'transparent' (alpha only). */
+  background: string
+  /** Encode VP9 alpha side data into WebM (transparent video). */
+  alpha: boolean
+  /** Project-time export window; timestamps in the file start at zero. */
+  range: ExportRange
+  /** Stream the container straight to disk instead of buffering it in memory. */
+  streamHandle?: FileSystemFileHandle
 }
 
 export interface WebCodecsResult {
   blob: Blob
   extension: string
   mimeType: string
+  /** True when the file was written directly to disk via File System Access. */
+  streamedToDisk: boolean
   /** Post-encode validation read back from the container. */
   validated: { duration: number; width: number; height: number; hasAudio: boolean }
 }
@@ -70,18 +85,22 @@ interface CodecPlan {
  * Preference order per the mission: MP4 H.264+AAC, then VP9, then VP8.
  *
  * `needsAudio` matters: a silent export must not be refused because the browser
- * lacks an *audio* encoder it will never use.
+ * lacks an *audio* encoder it will never use. `alpha` restricts the plan to WebM
+ * (VP9 side-data transparency), which is the only combination that can actually
+ * deliver a transparent file.
  */
-async function planCodecs(needsAudio: boolean): Promise<CodecPlan | null> {
+async function planCodecs(needsAudio: boolean, alpha = false): Promise<CodecPlan | null> {
   if (typeof VideoEncoder === 'undefined') return null
-  const candidates: CodecPlan[] = [
-    { container: 'mp4', video: 'avc', audio: 'aac' },
-    { container: 'webm', video: 'vp9', audio: 'opus' },
-    { container: 'webm', video: 'vp8', audio: 'opus' },
-  ]
+  const candidates: CodecPlan[] = alpha
+    ? [{ container: 'webm', video: 'vp9', audio: 'opus' }]
+    : [
+        { container: 'mp4', video: 'avc', audio: 'aac' },
+        { container: 'webm', video: 'vp9', audio: 'opus' },
+        { container: 'webm', video: 'vp8', audio: 'opus' },
+      ]
   for (const plan of candidates) {
     try {
-      if (!(await canEncodeVideo(plan.video))) continue
+      if (!(await canEncodeVideo(plan.video, alpha ? { alpha: 'keep' } : undefined))) continue
       if (needsAudio && !(await canEncodeAudio(plan.audio))) continue
       return plan
     } catch {
@@ -100,6 +119,15 @@ export async function webCodecsAvailable(needsAudio = true): Promise<CodecPlan |
   }
 }
 
+/** True when this browser can produce a REAL transparent WebM via mediabunny. */
+export async function alphaExportAvailable(): Promise<boolean> {
+  try {
+    return (await planCodecs(false, true)) !== null
+  } catch {
+    return false
+  }
+}
+
 export interface WebCodecsHandle {
   promise: Promise<WebCodecsResult>
   cancel: () => void
@@ -112,31 +140,43 @@ export function exportWithWebCodecs(
 ): WebCodecsHandle {
   let cancelled = false
   let output: Output | null = null
+  let writable: FileSystemWritableFileStream | null = null
 
   const cancel = () => {
     cancelled = true
     if (output && output.state !== 'finalized' && output.state !== 'canceled') {
       void output.cancel().catch(() => {})
     }
+    if (writable) {
+      void writable.abort().catch(() => undefined)
+      writable = null
+    }
   }
 
   const promise = (async (): Promise<WebCodecsResult> => {
     onProgress({ phase: 'preparando', progress: 0 })
 
-    const duration = projectDuration(project)
-    if (duration <= 0) throw new Error('El proyecto está vacío: no hay nada que exportar.')
+    const projectDur = projectDuration(project)
+    if (projectDur <= 0) throw Error_empty()
+    const range = settings.range
+    const duration = Math.max(0.05, range.end - range.start)
 
     // Decide the audio question first: a silent export must not demand an audio
     // encoder, and the container plan depends on the answer.
     const wantsAudio = settings.includeAudio && hasAudibleContent(project)
-    const plan = await planCodecs(wantsAudio)
+    const plan = await planCodecs(wantsAudio, settings.alpha)
     if (!plan) {
-      throw new Error('Este navegador no dispone de codificadores WebCodecs compatibles.')
+      throw new Error(
+        settings.alpha
+          ? 'Este navegador no puede codificar WebM VP9 con transparencia.'
+          : 'Este navegador no dispone de codificadores WebCodecs compatibles.',
+      )
     }
 
     const totalFrames = Math.max(1, Math.round(duration * settings.fps))
 
-    // Compose at project resolution, then scale — identical to the preview path.
+    // Compose at project resolution, then fit into the output — identical to the
+    // preview path plus the shared fit/background geometry.
     const compose = document.createElement('canvas')
     compose.width = project.width
     compose.height = project.height
@@ -152,19 +192,26 @@ export function exportWithWebCodecs(
     let mix: AudioBuffer | null = null
     if (wantsAudio) {
       onProgress({ phase: 'mezclando', progress: 0.02 })
-      mix = await renderAudioMix(project, duration)
+      mix = await renderAudioMix(project, projectDur, 48000, range)
     }
 
     if (cancelled) throw new Error('Exportación cancelada.')
 
     // ---- container + tracks ----------------------------------------------
     const format = plan.container === 'mp4' ? new Mp4OutputFormat() : new WebMOutputFormat()
-    const target = new BufferTarget()
+
+    // Streaming writes positioned chunks straight into the picked file, so a long
+    // 4K export never holds the whole container in memory.
+    writable = settings.streamHandle ? await settings.streamHandle.createWritable() : null
+    const target = writable
+      ? new StreamTarget(writable as unknown as WritableStream<StreamTargetChunk>)
+      : new BufferTarget()
     output = new Output({ format, target })
 
     const videoSource = new CanvasSource(outCanvas, {
       codec: plan.video,
       bitrate: settings.bitrate,
+      ...(settings.alpha ? { alpha: 'keep' as const } : {}),
     })
     output.addVideoTrack(videoSource, { frameRate: settings.fps })
 
@@ -180,19 +227,23 @@ export function exportWithWebCodecs(
     const frameDuration = 1 / settings.fps
     for (let i = 0; i < totalFrames; i++) {
       if (cancelled) throw new Error('Exportación cancelada.')
-      const t = i / settings.fps
+      const t = range.start + i / settings.fps
 
       // Wait for the exact stills/video frames this timestamp needs, then compose.
-      // `exact: true` matters on both calls: prepareFrame fills the full-resolution
-      // decode cache that renderFrame({exact:true}) reads from. Preparing in preview
-      // mode while rendering in exact mode leaves the exact cache empty, and every
-      // exported frame comes out identical.
+      // `exact: true` on BOTH calls: prepareFrame fills the cache renderFrame reads.
       await prepareFrame(project, t, { exact: true })
       renderFrame(composeCtx, project, t, { exact: true })
-      outCtx.drawImage(compose, 0, 0, settings.width, settings.height)
+      drawExportFrame(
+        outCtx,
+        compose,
+        settings.width,
+        settings.height,
+        settings.fit,
+        settings.alpha ? 'transparent' : settings.background,
+      )
 
       // add() applies encoder backpressure — awaiting it keeps memory flat.
-      await videoSource.add(t, frameDuration)
+      await videoSource.add(i / settings.fps, frameDuration)
 
       if (i % 5 === 0 || i === totalFrames - 1) {
         onProgress({ phase: 'renderizando', progress: 0.05 + 0.82 * ((i + 1) / totalFrames) })
@@ -206,17 +257,23 @@ export function exportWithWebCodecs(
 
     onProgress({ phase: 'finalizando', progress: 0.95 })
     await output.finalize()
+    writable = null // finalize() closes the stream
 
     if (cancelled) throw new Error('Exportación cancelada.')
-    const buffer = target.buffer
-    if (!buffer || buffer.byteLength === 0) {
-      throw new Error('El codificador no produjo datos — exportación fallida.')
-    }
-
-    const mimeType = format.mimeType
-    const blob = new Blob([buffer], { type: mimeType })
 
     // ---- validation: parse what we just wrote -----------------------------
+    let blob: Blob
+    if (settings.streamHandle) {
+      blob = await settings.streamHandle.getFile()
+    } else {
+      const buffer = (target as BufferTarget).buffer
+      if (!buffer || buffer.byteLength === 0) {
+        throw new Error('El codificador no produjo datos — exportación fallida.')
+      }
+      blob = new Blob([buffer], { type: format.mimeType })
+    }
+    const mimeType = format.mimeType
+
     const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(blob) })
     try {
       const videoTrack = await input.getPrimaryVideoTrack()
@@ -225,13 +282,14 @@ export function exportWithWebCodecs(
       if (!videoTrack) throw new Error('El archivo exportado no contiene pista de vídeo.')
       if (Math.abs(parsedDuration - duration) > Math.max(0.5, duration * 0.1)) {
         throw new Error(
-          `La duración exportada (${parsedDuration.toFixed(2)}s) no coincide con el proyecto (${duration.toFixed(2)}s).`,
+          `La duración exportada (${parsedDuration.toFixed(2)}s) no coincide con el rango (${duration.toFixed(2)}s).`,
         )
       }
       const result: WebCodecsResult = {
         blob,
         extension: format.fileExtension.replace(/^\./, ''),
         mimeType,
+        streamedToDisk: Boolean(settings.streamHandle),
         validated: {
           duration: parsedDuration,
           width: videoTrack.displayWidth,
@@ -243,7 +301,18 @@ export function exportWithWebCodecs(
     } finally {
       input.dispose()
     }
-  })()
+  })().finally(() => {
+    // Whatever happened, never leave a dangling disk stream behind.
+    if (writable) {
+      void writable.abort().catch(() => undefined)
+      writable = null
+    }
+  })
 
   return { promise, cancel }
 }
+
+function Error_empty(): Error {
+  return new Error('El proyecto está vacío: no hay nada que exportar.')
+}
+
