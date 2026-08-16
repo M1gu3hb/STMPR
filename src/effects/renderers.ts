@@ -12,6 +12,11 @@
  */
 
 import type { EffectParams } from '../state/types.ts'
+import {
+  EXTRA_OVERLAY_RENDERERS,
+  EXTRA_POST_NEEDS_SOURCE,
+  EXTRA_POST_RENDERERS,
+} from './renderersExtra.ts'
 
 export interface EffectFrame {
   params: EffectParams
@@ -890,4 +895,10 @@ export const POST_NEEDS_SOURCE = new Set([
   'blur',
   'trans-blur',
   'trans-glitch',
+  ...EXTRA_POST_NEEDS_SOURCE,
 ])
+
+// The twenty new effects live in renderersExtra.ts; merge their registries so the
+// compositor keeps a single lookup per layer.
+Object.assign(OVERLAY_RENDERERS, EXTRA_OVERLAY_RENDERERS)
+Object.assign(POST_RENDERERS, EXTRA_POST_RENDERERS)

@@ -120,6 +120,8 @@ export interface EffectParams {
   y: number
   /** For effects with discrete strength options (e.g. camera shake). */
   variant?: string
+  /** Compositing mode for overlay effects. Default 'lighter' (additive). */
+  blend?: 'lighter' | 'screen' | 'source-over'
 }
 
 /**

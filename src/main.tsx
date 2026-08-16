@@ -3,10 +3,12 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import { App } from './App'
 import { useStore } from './state/store.ts'
+import { renderFrame } from './player/compositor.ts'
 
 declare global {
   interface Window {
     __stmprStore: typeof useStore
+    __stmprRenderFrame: typeof renderFrame
   }
 }
 
@@ -25,6 +27,9 @@ function e2eFlagSet(): boolean {
 
 if (import.meta.env.DEV || e2eFlagSet()) {
   window.__stmprStore = useStore
+  // The compositor entry point, so pixel-determinism tests render through the
+  // exact code path preview and export use.
+  window.__stmprRenderFrame = renderFrame
 }
 
 createRoot(document.getElementById('root')!).render(

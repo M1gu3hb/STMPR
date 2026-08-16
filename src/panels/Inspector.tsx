@@ -401,6 +401,25 @@ function EffectProperties({ clip }: { clip: Clip }) {
           />
         )}
 
+        {has('blend') && (
+          <label className="block">
+            <span className="mb-1.5 block text-xs text-ink-dim">Modo de fusión</span>
+            <Segmented
+              size="sm"
+              value={params.blend ?? 'lighter'}
+              onChange={(blend) => {
+                pushHistory()
+                patch({ blend: blend as 'lighter' | 'screen' | 'source-over' })
+              }}
+              options={[
+                { value: 'lighter', label: 'Aditivo' },
+                { value: 'screen', label: 'Screen' },
+                { value: 'source-over', label: 'Normal' },
+              ]}
+            />
+          </label>
+        )}
+
         {has('position') && (
           <>
             <Slider

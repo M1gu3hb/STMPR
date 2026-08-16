@@ -1,6 +1,14 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Sparkles } from 'lucide-react'
 import { EFFECTS, EFFECT_CATEGORIES, type EffectDef } from '../effects/catalog.ts'
+import {
+  CAMERA_RENDERERS,
+  OVERLAY_RENDERERS,
+  POST_NEEDS_SOURCE,
+  POST_RENDERERS,
+  hashString,
+  type CameraState,
+} from '../effects/renderers.ts'
 import { SCENE_PRESETS } from '../presets/scenePresets.ts'
 import { setDragPayload } from '../state/dragPayload.ts'
 import { addPayload } from '../state/actions.ts'
@@ -9,19 +17,108 @@ import { transport } from '../state/transport.ts'
 
 type Tab = 'effects' | 'transitions' | 'presets'
 
+/**
+ * Live thumbnail: the effect's *real* renderer drawn on a tiny canvas — a static
+ * mid-animation frame at rest, and a looping animated preview on hover. It runs
+ * the exact code the compositor runs, so what the card shows is what you get.
+ */
+function EffectThumb({ effect, animate }: { effect: EffectDef; animate: boolean }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+
+  useEffect(() => {
+    const canvas = ref.current
+    if (!canvas) return
+    const w = (canvas.width = 128)
+    const h = (canvas.height = 72)
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+
+    const seed = hashString(effect.id)
+    let raf = 0
+    const started = performance.now()
+
+    const drawAt = (progress: number, t: number) => {
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.globalAlpha = 1
+      ctx.globalCompositeOperation = 'source-over'
+      // A dark checker stand-in for footage, so posts have pixels to distort.
+      ctx.fillStyle = '#191926'
+      ctx.fillRect(0, 0, w, h)
+      ctx.fillStyle = '#242438'
+      for (let y = 0; y < 3; y++) {
+        for (let x = 0; x < 5; x++) {
+          if ((x + y) % 2 === 0) ctx.fillRect((x * w) / 5, (y * h) / 3, w / 5, h / 3)
+        }
+      }
+      const frame = {
+        params: { ...effect.defaults },
+        progress,
+        t,
+        w,
+        h,
+        seed,
+      }
+      if (effect.layer === 'overlay') {
+        OVERLAY_RENDERERS[effect.id]?.(ctx, frame)
+      } else if (effect.layer === 'post') {
+        let src: HTMLCanvasElement | null = null
+        if (POST_NEEDS_SOURCE.has(effect.id)) {
+          src = document.createElement('canvas')
+          src.width = w
+          src.height = h
+          src.getContext('2d')!.drawImage(canvas, 0, 0)
+        }
+        POST_RENDERERS[effect.id]?.(ctx, frame, src)
+      } else {
+        // Camera effects have no pixels of their own: visualise the displacement.
+        const cam: CameraState = { x: 0, y: 0, scale: 1, rotation: 0, blur: 0 }
+        CAMERA_RENDERERS[effect.id]?.(cam, frame)
+        ctx.save()
+        ctx.translate(w / 2 + cam.x * 0.35, h / 2 + cam.y * 0.35)
+        ctx.rotate(cam.rotation)
+        ctx.scale(cam.scale, cam.scale)
+        ctx.strokeStyle = 'rgba(255,255,255,0.75)'
+        ctx.lineWidth = 2
+        ctx.strokeRect(-w * 0.32, -h * 0.32, w * 0.64, h * 0.64)
+        ctx.restore()
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.globalAlpha = 1
+      ctx.globalCompositeOperation = 'source-over'
+    }
+
+    if (!animate) {
+      drawAt(0.45, effect.defaultDuration * 0.45)
+      return
+    }
+    const loop = () => {
+      const elapsed = ((performance.now() - started) / 1000) % effect.defaultDuration
+      drawAt(elapsed / effect.defaultDuration, elapsed)
+      raf = requestAnimationFrame(loop)
+    }
+    raf = requestAnimationFrame(loop)
+    return () => cancelAnimationFrame(raf)
+  }, [effect, animate])
+
+  return <canvas ref={ref} className="h-[44px] w-full rounded-md object-cover" />
+}
+
 function EffectCard({ effect }: { effect: EffectDef }) {
+  const [hover, setHover] = useState(false)
   return (
     <button
       type="button"
       draggable
       onDragStart={(e) => setDragPayload(e, { type: 'effect', effectId: effect.id })}
       onClick={() => addPayload({ type: 'effect', effectId: effect.id })}
+      onPointerEnter={() => setHover(true)}
+      onPointerLeave={() => setHover(false)}
       title={`${effect.description} — clic para añadir en el playhead, o arrastra a la línea de tiempo`}
-      className="group flex cursor-grab flex-col items-center gap-1.5 rounded-lg border border-line-soft bg-panel-2 px-2 py-3 transition hover:-translate-y-0.5 hover:border-accent/60 hover:bg-panel-3 active:cursor-grabbing"
+      className="group flex cursor-grab flex-col items-stretch gap-1.5 rounded-lg border border-line-soft bg-panel-2 px-1.5 py-1.5 transition hover:-translate-y-0.5 hover:border-accent/60 hover:bg-panel-3 active:cursor-grabbing"
     >
-      <span className="text-xl leading-none transition group-hover:scale-110">{effect.icon}</span>
-      <span className="text-center text-[10.5px] font-medium leading-tight text-ink-dim group-hover:text-ink">
-        {effect.name}
+      <EffectThumb effect={effect} animate={hover} />
+      <span className="text-center text-[10px] font-medium leading-tight text-ink-dim group-hover:text-ink">
+        {effect.icon} {effect.name}
       </span>
     </button>
   )

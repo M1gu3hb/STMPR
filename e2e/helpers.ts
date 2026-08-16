@@ -5,6 +5,13 @@ declare global {
   interface Window {
     /** Read-only store hook exposed by main.tsx for tests and debugging. */
     __stmprStore: typeof useStore
+    /** The real compositor, for pixel-determinism assertions. */
+    __stmprRenderFrame: (
+      ctx: CanvasRenderingContext2D,
+      project: unknown,
+      time: number,
+      options?: { exact?: boolean },
+    ) => void
   }
 }
 
