@@ -147,6 +147,12 @@ export interface Clip {
 
   // --- audio ---
   soundId?: string
+  /**
+   * Video clips only: mix the container's own audio track. Undefined behaves as
+   * enabled when the asset reports `hasEmbeddedAudio`, so importing a clip with
+   * sound does not silently drop it.
+   */
+  videoAudioEnabled?: boolean
   /** 0..1.5 */
   volume?: number
   /** Seconds. */

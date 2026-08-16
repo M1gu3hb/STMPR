@@ -430,3 +430,37 @@ export function disposeAllVideoDecoders() {
 export function videoDecoderStats(): { assets: number } {
   return { assets: decoders.size }
 }
+
+/** Registry key under which a video asset's own audio track is cached. */
+export function embeddedAudioKey(assetId: string): string {
+  return `emb:${assetId}`
+}
+
+const embeddedAudioTasks = new Map<string, Promise<AudioBuffer | null>>()
+
+/**
+ * Decodes a video's embedded audio track once and caches it in the asset registry
+ * under {@link embeddedAudioKey}, so preview scheduling and the offline mixdown
+ * share exactly the same samples.
+ */
+export function ensureEmbeddedAudio(
+  assetId: string,
+  context: BaseAudioContext,
+  signal?: AbortSignal,
+): Promise<AudioBuffer | null> {
+  const existing = embeddedAudioTasks.get(assetId)
+  if (existing) return existing
+
+  const decoder = decoders.get(assetId)
+  if (!decoder) return Promise.resolve(null)
+
+  const task = decoder
+    .decodeAudio(context, signal)
+    .catch(() => null)
+    .finally(() => {
+      // Keep failures retryable rather than caching "no audio" forever.
+      embeddedAudioTasks.delete(assetId)
+    })
+  embeddedAudioTasks.set(assetId, task)
+  return task
+}

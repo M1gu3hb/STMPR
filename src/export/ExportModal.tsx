@@ -50,6 +50,7 @@ export function ExportModal({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null)
   const [resultNote, setResultNote] = useState('')
   const [fastBackend, setFastBackend] = useState<boolean | null>(null)
+  const [includeAudio, setIncludeAudio] = useState(true)
   const cancelRef = useRef<(() => void) | null>(null)
 
   const recorderFormat = useMemo(() => detectFormat(), [])
@@ -60,7 +61,9 @@ export function ExportModal({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     let alive = true
     void import('./webcodecsExporter.ts')
-      .then((m) => m.webCodecsAvailable())
+      // Ask only for what we will actually use: a silent export must not be
+      // downgraded to MediaRecorder because there is no *audio* encoder.
+      .then((m) => m.webCodecsAvailable(includeAudio && m.hasAudibleContent(project)))
       .then((plan) => {
         if (alive) setFastBackend(plan !== null)
       })
@@ -70,7 +73,7 @@ export function ExportModal({ onClose }: { onClose: () => void }) {
     return () => {
       alive = false
     }
-  }, [])
+  }, [includeAudio, project])
 
   useEffect(() => () => cancelRef.current?.(), [])
 
@@ -99,7 +102,7 @@ export function ExportModal({ onClose }: { onClose: () => void }) {
         const { exportWithWebCodecs } = await import('./webcodecsExporter.ts')
         const handle = exportWithWebCodecs(
           project,
-          { width: preset.width, height: preset.height, fps, bitrate, includeAudio: true },
+          { width: preset.width, height: preset.height, fps, bitrate, includeAudio },
           (p: WebCodecsProgress) => {
             setProgress(p.progress)
             setPhaseLabel(p.phase)
@@ -311,6 +314,23 @@ export function ExportModal({ onClose }: { onClose: () => void }) {
                     { value: 'maximum', label: 'Maximum' },
                   ]}
                 />
+              </div>
+
+              <div>
+                <p className="mb-2 text-xs text-ink-dim">Audio</p>
+                <Segmented
+                  size="sm"
+                  value={includeAudio ? 'con' : 'sin'}
+                  onChange={(v) => setIncludeAudio(v === 'con')}
+                  options={[
+                    { value: 'con', label: 'Incluir audio' },
+                    { value: 'sin', label: 'Sin audio' },
+                  ]}
+                />
+                <p className="mt-1.5 text-[10.5px] leading-relaxed text-ink-faint">
+                  Incluye música, efectos, voz y el audio propio de los vídeos importados
+                  cuyo interruptor esté activo en el inspector.
+                </p>
               </div>
 
               <div className="rounded-lg bg-panel-2 px-3 py-2.5 text-[11.5px]">

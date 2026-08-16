@@ -10,7 +10,7 @@ import { getEffect } from '../effects/catalog.ts'
 import { TEXT_FONTS } from '../text/presets.ts'
 import { DEFAULT_TRANSFORM } from '../state/factories.ts'
 import { resizeClipRight } from '../state/clipOps.ts'
-import { ColorField, EmptyHint, SectionTitle, Segmented, Slider } from '../ui/primitives'
+import { ColorField, EmptyHint, SectionTitle, Segmented, Slider, Toggle } from '../ui/primitives'
 import type { Clip } from '../state/types.ts'
 
 function Group({ title, children }: { title: string; children: React.ReactNode }) {
@@ -135,6 +135,38 @@ function MediaProperties({ clip }: { clip: Clip }) {
           </p>
         )}
       </Group>
+
+      {clip.kind === 'video' && findAsset(project, clip.assetId)?.hasEmbeddedAudio && (
+        <Group title="Audio del vídeo">
+          <Toggle
+            checked={clip.videoAudioEnabled !== false}
+            onChange={(enabled) => {
+              pushHistory()
+              updateClip(clip.id, { videoAudioEnabled: enabled })
+            }}
+            label={
+              clip.videoAudioEnabled !== false
+                ? 'Pista de audio del archivo activada'
+                : 'Pista de audio del archivo silenciada'
+            }
+          />
+          <Slider
+            label="Volumen"
+            min={0}
+            max={1.5}
+            value={clip.volume ?? 1}
+            onCommit={pushHistory}
+            onChange={(volume) => updateClip(clip.id, { volume })}
+            format={(v) => `${Math.round(v * 100)}%`}
+          />
+          {(clip.speed ?? 1) !== 1 && (
+            <p className="text-[10.5px] leading-relaxed text-amber-300/90">
+              A {(clip.speed ?? 1).toFixed(2)}× el audio cambia de tono: todavía no hay
+              time-stretch con preservación de pitch.
+            </p>
+          )}
+        </Group>
+      )}
     </>
   )
 }

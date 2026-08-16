@@ -9,6 +9,7 @@
 
 import type { Clip, Project } from '../state/types.ts'
 import { assetRegistry, computePeaks } from '../media/assetRegistry.ts'
+import { embeddedAudioKey } from '../media/videoDecoder.ts'
 import { SOUNDS_BY_ID } from './library.ts'
 
 let ctx: AudioContext | null = null
@@ -81,8 +82,46 @@ export function ensureLibrarySound(soundId: string): AudioBuffer | undefined {
 }
 
 function bufferForClip(clip: Clip): AudioBuffer | undefined {
+  if (clip.kind === 'video') {
+    return clip.assetId ? assetRegistry.getAudio(embeddedAudioKey(clip.assetId)) : undefined
+  }
   if (clip.soundId) return ensureLibrarySound(clip.soundId)
   return assetRegistry.getAudio(clip.assetId)
+}
+
+/**
+ * True when a video clip should contribute its container's own audio track.
+ * Undefined means "yes if the file has one", so importing footage with sound does
+ * not silently drop it; the inspector writes an explicit false to mute it.
+ */
+export function videoAudioActive(project: Project, clip: Clip): boolean {
+  if (clip.kind !== 'video' || !clip.assetId) return false
+  if (clip.videoAudioEnabled === false) return false
+  const asset = project.assets.find((a) => a.id === clip.assetId)
+  return Boolean(asset?.hasEmbeddedAudio)
+}
+
+/**
+ * Every clip that makes sound: the audio track plus video clips whose embedded
+ * audio is enabled. Both the live scheduler and the offline mixdown walk this, so
+ * preview and export cannot drift apart.
+ */
+export function audibleClips(project: Project): Clip[] {
+  const mutedTracks = new Set(project.tracks.filter((t) => t.muted).map((t) => t.id))
+  return project.clips.filter((clip) => {
+    if (mutedTracks.has(clip.trackId)) return false
+    if (clip.kind === 'audio') return true
+    return videoAudioActive(project, clip)
+  })
+}
+
+/**
+ * Whether a source should repeat. Looping is now an explicit clip property: the
+ * old rule ("the slot is longer than the medium, so loop") turned an accidental
+ * drag into a repeating bed nobody asked for.
+ */
+function shouldLoop(clip: Clip): boolean {
+  return clip.loop === true
 }
 
 /**
@@ -92,12 +131,8 @@ function bufferForClip(clip: Clip): AudioBuffer | undefined {
 export function scheduleProject(project: Project, fromTime: number) {
   const c = getAudioContext()
   const now = c.currentTime
-  const mutedTracks = new Set(project.tracks.filter((t) => t.muted).map((t) => t.id))
 
-  for (const clip of project.clips) {
-    if (clip.kind !== 'audio') continue
-    if (mutedTracks.has(clip.trackId)) continue
-
+  for (const clip of audibleClips(project)) {
     const end = clip.start + clip.duration
     if (end <= fromTime) continue
 
@@ -117,11 +152,14 @@ export function scheduleProject(project: Project, fromTime: number) {
 
     const source = c.createBufferSource()
     source.buffer = buffer
-    // Loop short beds (ambience, music) to fill a longer clip.
-    if (sourceBase + clip.duration > buffer.duration + 0.01) {
+    // Explicit only: a slot that outgrew its medium plays once and then stops.
+    if (shouldLoop(clip)) {
       source.loop = true
       source.loopEnd = buffer.duration
     }
+    // Video audio follows the clip's playback rate. Pitch is NOT preserved — there
+    // is no time-stretch yet, and pretending otherwise would be the dishonest option.
+    if (clip.kind === 'video') source.playbackRate.value = clip.speed ?? 1
 
     const gain = c.createGain()
 
@@ -143,10 +181,12 @@ export function scheduleProject(project: Project, fromTime: number) {
     source.connect(gain)
     gain.connect(getMaster())
 
-    const sourceOffset = Math.min(
-      (sourceBase + offset) % buffer.duration,
-      Math.max(0, buffer.duration - 0.01),
-    )
+    const rawOffset = sourceBase + offset * (clip.kind === 'video' ? (clip.speed ?? 1) : 1)
+    const sourceOffset = shouldLoop(clip)
+      ? Math.min(rawOffset % buffer.duration, Math.max(0, buffer.duration - 0.01))
+      : Math.min(rawOffset, Math.max(0, buffer.duration - 0.01))
+    // Nothing left of the medium at this point: skip instead of restarting it.
+    if (!shouldLoop(clip) && rawOffset >= buffer.duration) continue
     try {
       source.start(startAt, sourceOffset, playDuration)
     } catch {

@@ -9,17 +9,44 @@
 
 import type { Project } from '../state/types.ts'
 import { assetRegistry } from '../media/assetRegistry.ts'
-import { ensureLibrarySound } from '../audio/engine.ts'
+import { audibleClips, ensureLibrarySound, getAudioContext } from '../audio/engine.ts'
+import { embeddedAudioKey, ensureEmbeddedAudio } from '../media/videoDecoder.ts'
+import { computePeaks } from '../media/assetRegistry.ts'
+
+/**
+ * Decodes any embedded video audio the mix needs, before rendering starts.
+ * The offline render is synchronous once scheduled, so this has to run first.
+ */
+export async function prepareEmbeddedAudio(project: Project): Promise<void> {
+  const ctx = getAudioContext()
+  const pending = project.clips
+    .filter((c) => c.kind === 'video' && c.assetId && c.videoAudioEnabled !== false)
+    .map((c) => c.assetId as string)
+    .filter((assetId, index, all) => all.indexOf(assetId) === index)
+    .filter((assetId) => !assetRegistry.getAudio(embeddedAudioKey(assetId)))
+
+  await Promise.all(
+    pending.map(async (assetId) => {
+      const buffer = await ensureEmbeddedAudio(assetId, ctx)
+      if (buffer) {
+        assetRegistry.setAudio(embeddedAudioKey(assetId), buffer, computePeaks(buffer))
+      }
+    }),
+  )
+}
 
 export async function renderAudioMix(
   project: Project,
   duration: number,
   sampleRate = 48000,
 ): Promise<AudioBuffer | null> {
-  const audioClips = project.clips.filter((c) => c.kind === 'audio')
-  if (audioClips.length === 0 || duration <= 0) return null
+  if (duration <= 0) return null
+  // Video audio has to be decoded before the offline graph is wired up.
+  await prepareEmbeddedAudio(project)
 
-  const mutedTracks = new Set(project.tracks.filter((t) => t.muted).map((t) => t.id))
+  const clips = audibleClips(project)
+  if (clips.length === 0) return null
+
   const length = Math.max(1, Math.ceil(duration * sampleRate))
   const ctx = new OfflineAudioContext(2, length, sampleRate)
 
@@ -30,11 +57,13 @@ export async function renderAudioMix(
   master.connect(ctx.destination)
 
   let scheduled = 0
-  for (const clip of audioClips) {
-    if (mutedTracks.has(clip.trackId)) continue
-    const buffer = clip.soundId
-      ? ensureLibrarySound(clip.soundId)
-      : assetRegistry.getAudio(clip.assetId)
+  for (const clip of clips) {
+    const buffer =
+      clip.kind === 'video'
+        ? assetRegistry.getAudio(embeddedAudioKey(clip.assetId ?? ''))
+        : clip.soundId
+          ? ensureLibrarySound(clip.soundId)
+          : assetRegistry.getAudio(clip.assetId)
     if (!buffer) continue
 
     const startAt = Math.max(0, clip.start)
@@ -48,10 +77,12 @@ export async function renderAudioMix(
 
     const source = ctx.createBufferSource()
     source.buffer = buffer
-    if (sourceBase + playDuration > buffer.duration + 0.01) {
+    // Same rule as playback: looping is explicit, never inferred from the slot.
+    if (clip.loop === true) {
       source.loop = true
       source.loopEnd = buffer.duration
     }
+    if (clip.kind === 'video') source.playbackRate.value = clip.speed ?? 1
 
     const gain = ctx.createGain()
     if (fadeIn > 0) {
@@ -68,7 +99,11 @@ export async function renderAudioMix(
 
     source.connect(gain)
     gain.connect(master)
-    source.start(startAt, Math.min(sourceBase % buffer.duration, buffer.duration - 0.01), playDuration)
+    const offsetInSource = clip.loop
+      ? Math.min(sourceBase % buffer.duration, Math.max(0, buffer.duration - 0.01))
+      : Math.min(sourceBase, Math.max(0, buffer.duration - 0.01))
+    if (!clip.loop && sourceBase >= buffer.duration) continue
+    source.start(startAt, offsetInSource, playDuration)
     scheduled += 1
   }
 

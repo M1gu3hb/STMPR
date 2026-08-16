@@ -16,7 +16,11 @@ import { makeThumbnail, thumbnailStore } from './thumbnails.ts'
 import { getAudioContext } from '../audio/engine.ts'
 import { uid } from '../state/store.ts'
 import { persistBlob, persistThumbnail } from '../persistence/projectRepository.ts'
-import { registerVideoDecoder } from './videoDecoder.ts'
+import {
+  embeddedAudioKey,
+  ensureEmbeddedAudio,
+  registerVideoDecoder,
+} from './videoDecoder.ts'
 
 export interface ImportProgress {
   done: number
@@ -180,6 +184,13 @@ export async function importVideo(file: File): Promise<VideoImportResult | null>
   // whether the file carries an audio track, which the old importer never asked.
   const decoder = registerVideoDecoder(id, file)
   const info = await decoder.init()
+
+  // Decode the container's own audio track up front so the preview can schedule it
+  // and the timeline can draw its real waveform.
+  if (info?.hasAudio) {
+    const buffer = await ensureEmbeddedAudio(id, getAudioContext())
+    if (buffer) assetRegistry.setAudio(embeddedAudioKey(id), buffer, computePeaks(buffer))
+  }
 
   const thumbnail = makeThumbnail(video, video.videoWidth, video.videoHeight)
   if (thumbnail) {

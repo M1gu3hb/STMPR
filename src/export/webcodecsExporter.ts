@@ -28,7 +28,13 @@ import {
 import type { Project } from '../state/types.ts'
 import { prepareFrame, renderFrame } from '../player/compositor.ts'
 import { renderAudioMix } from './audioMixdown.ts'
+import { audibleClips } from '../audio/engine.ts'
 import { projectDuration } from '../state/store.ts'
+
+/** True when the project has anything that would produce sound. */
+export function hasAudibleContent(project: Project): boolean {
+  return audibleClips(project).some((c) => c.duration > 0.01)
+}
 
 export type ExportPhase = 'preparando' | 'renderizando' | 'mezclando' | 'codificando' | 'finalizando'
 
@@ -60,8 +66,13 @@ interface CodecPlan {
   audio: AudioCodec
 }
 
-/** Preference order per the mission: MP4 H.264+AAC, then VP9, then VP8. */
-async function planCodecs(): Promise<CodecPlan | null> {
+/**
+ * Preference order per the mission: MP4 H.264+AAC, then VP9, then VP8.
+ *
+ * `needsAudio` matters: a silent export must not be refused because the browser
+ * lacks an *audio* encoder it will never use.
+ */
+async function planCodecs(needsAudio: boolean): Promise<CodecPlan | null> {
   if (typeof VideoEncoder === 'undefined') return null
   const candidates: CodecPlan[] = [
     { container: 'mp4', video: 'avc', audio: 'aac' },
@@ -70,7 +81,9 @@ async function planCodecs(): Promise<CodecPlan | null> {
   ]
   for (const plan of candidates) {
     try {
-      if ((await canEncodeVideo(plan.video)) && (await canEncodeAudio(plan.audio))) return plan
+      if (!(await canEncodeVideo(plan.video))) continue
+      if (needsAudio && !(await canEncodeAudio(plan.audio))) continue
+      return plan
     } catch {
       continue
     }
@@ -79,9 +92,9 @@ async function planCodecs(): Promise<CodecPlan | null> {
 }
 
 /** Null when WebCodecs cannot encode here — the caller falls back to MediaRecorder. */
-export async function webCodecsAvailable(): Promise<CodecPlan | null> {
+export async function webCodecsAvailable(needsAudio = true): Promise<CodecPlan | null> {
   try {
-    return await planCodecs()
+    return await planCodecs(needsAudio)
   } catch {
     return null
   }
@@ -110,13 +123,16 @@ export function exportWithWebCodecs(
   const promise = (async (): Promise<WebCodecsResult> => {
     onProgress({ phase: 'preparando', progress: 0 })
 
-    const plan = await planCodecs()
+    const duration = projectDuration(project)
+    if (duration <= 0) throw new Error('El proyecto está vacío: no hay nada que exportar.')
+
+    // Decide the audio question first: a silent export must not demand an audio
+    // encoder, and the container plan depends on the answer.
+    const wantsAudio = settings.includeAudio && hasAudibleContent(project)
+    const plan = await planCodecs(wantsAudio)
     if (!plan) {
       throw new Error('Este navegador no dispone de codificadores WebCodecs compatibles.')
     }
-
-    const duration = projectDuration(project)
-    if (duration <= 0) throw new Error('El proyecto está vacío: no hay nada que exportar.')
 
     const totalFrames = Math.max(1, Math.round(duration * settings.fps))
 
@@ -134,7 +150,7 @@ export function exportWithWebCodecs(
 
     // ---- audio mixdown (offline, before encoding starts) ------------------
     let mix: AudioBuffer | null = null
-    if (settings.includeAudio) {
+    if (wantsAudio) {
       onProgress({ phase: 'mezclando', progress: 0.02 })
       mix = await renderAudioMix(project, duration)
     }

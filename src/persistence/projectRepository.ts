@@ -13,7 +13,11 @@ import { db, type ProjectRow } from './database.ts'
 import { assetRegistry, blobStore, computePeaks } from '../media/assetRegistry.ts'
 import { thumbnailStore } from '../media/thumbnails.ts'
 import { registerDemoAssets } from '../demo/demoProject.ts'
-import { registerVideoDecoder } from '../media/videoDecoder.ts'
+import {
+  embeddedAudioKey,
+  ensureEmbeddedAudio,
+  registerVideoDecoder,
+} from '../media/videoDecoder.ts'
 import {
   awaitMediaQueue,
   mediaIsDurable,
@@ -278,7 +282,22 @@ export async function restoreProjectRuntime(project: Project): Promise<RestoreRe
 
       // The random-access decoder is the real playback path; the <video> element
       // stays as a warm-up fallback for the first paint.
-      registerVideoDecoder(asset.id, blob)
+      const decoder = registerVideoDecoder(asset.id, blob)
+      if (asset.hasEmbeddedAudio) {
+        // Restore the container's own audio too, or a reloaded project would come
+        // back silent while the UI still showed the toggle as enabled.
+        void decoder.init().then(async () => {
+          try {
+            const { getAudioContext } = await import('../audio/engine.ts')
+            const buffer = await ensureEmbeddedAudio(asset.id, getAudioContext())
+            if (buffer) {
+              assetRegistry.setAudio(embeddedAudioKey(asset.id), buffer, computePeaks(buffer))
+            }
+          } catch {
+            /* the clip simply stays silent; the toggle reflects the file, not this */
+          }
+        })
+      }
 
       const url = URL.createObjectURL(blob)
       const video = document.createElement('video')

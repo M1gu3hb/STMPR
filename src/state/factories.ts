@@ -142,6 +142,9 @@ export function makeAudioClip(
     volume: 1,
     fadeIn: 0,
     fadeOut: 0,
+    // Beds are written to repeat; one-shots are not. Looping is stored on the clip
+    // so a slot that grows never starts repeating by accident.
+    loop: def?.category === 'Música' || def?.category === 'Ambiente',
     ...overrides,
   }
 }

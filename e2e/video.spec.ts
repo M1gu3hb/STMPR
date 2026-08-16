@@ -153,6 +153,68 @@ test('exportar un vídeo con croma produce un archivo real, verificado al reabri
   expect(xs[xs.length - 1]).toBeGreaterThan(xs[0] + 0.05)
 })
 
+test('el audio embebido de un vídeo se detecta, se mezcla y se puede desactivar', async ({
+  page,
+}) => {
+  test.slow()
+  await openEditor(page)
+  await importGreenVideo(page, { seconds: 2, audio: true })
+
+  // 1. La importación detecta la pista de audio del contenedor.
+  const asset = await page.evaluate(() => {
+    const a = window.__stmprStore.getState().project.assets.find((x) => x.kind === 'video')
+    return a ? { hasEmbeddedAudio: a.hasEmbeddedAudio, duration: a.duration } : null
+  })
+  expect(asset?.hasEmbeddedAudio).toBe(true)
+
+  await addToTimeline(page)
+
+  // 2. Exportar CON audio → el archivo trae pista de audio decodificable.
+  await page.getByRole('button', { name: 'Exportar', exact: true }).click()
+  await expect(page.getByText(/WebCodecs|MediaRecorder/)).toBeVisible({ timeout: 20_000 })
+  await page.getByRole('button', { name: /^720p/ }).click()
+
+  let downloadPromise = page.waitForEvent('download', { timeout: 120_000 })
+  await page.getByRole('button', { name: 'Exportar vídeo' }).click()
+  let download = await downloadPromise
+  let filename = download.suggestedFilename()
+  const { readFileSync } = await import('node:fs')
+  let bytes = readFileSync((await download.path())!)
+
+  const withAudio = await inspectMediaFile(
+    page,
+    bytes,
+    filename.endsWith('.mp4') ? 'video/mp4' : 'video/webm',
+    [0.5],
+  )
+  expect(withAudio.hasAudio).toBe(true)
+
+  // 3. Exportar SIN audio → el mismo proyecto entrega un archivo mudo.
+  // (El modal tiene un aspa con aria-label "Cerrar" y el botón de texto; queremos el segundo.)
+  await page.getByRole('button', { name: 'Cerrar', exact: true }).filter({ hasText: 'Cerrar' }).click()
+  await page.getByRole('button', { name: 'Exportar', exact: true }).click()
+  await expect(page.getByText(/WebCodecs|MediaRecorder/)).toBeVisible({ timeout: 20_000 })
+  await page.getByRole('button', { name: /^720p/ }).click()
+  await page.getByRole('button', { name: 'Sin audio' }).click()
+
+  downloadPromise = page.waitForEvent('download', { timeout: 120_000 })
+  await page.getByRole('button', { name: 'Exportar vídeo' }).click()
+  download = await downloadPromise
+  filename = download.suggestedFilename()
+  bytes = readFileSync((await download.path())!)
+
+  const silent = await inspectMediaFile(
+    page,
+    bytes,
+    filename.endsWith('.mp4') ? 'video/mp4' : 'video/webm',
+    [0.5],
+  )
+  expect(silent.hasAudio).toBe(false)
+  // Y sigue siendo un vídeo válido, no un archivo roto.
+  expect(silent.width).toBe(1280)
+  expect(silent.duration).toBeGreaterThan(1.2)
+})
+
 test('dos clips del mismo vídeo con offsets distintos muestran frames distintos a la vez', async ({
   page,
 }) => {
